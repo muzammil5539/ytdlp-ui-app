@@ -1,5 +1,6 @@
 //! The queue. The database is the queue: `pump` starts the oldest `queued` rows while slots are
 //! free. A job whose old process is still dying keeps its slot entry, so it cannot start twice.
+use crate::login;
 use crate::db::{Db, Job, Schedule, ACTIVE, RUNNING};
 use crate::settings::Settings;
 use crate::ytdlp::{self, Line, Tools};
@@ -221,8 +222,12 @@ impl Engine {
         let archive = job.schedule_id.as_ref().map(|s| self.archive(s));
         let mut peak = job.percent.unwrap_or(0.0).min(99.0);
         let mut subs = settings.sub_langs.as_str();
+        let login = match self.login(&settings.cookies) {
+            Ok(l) => l,
+            Err(e) => return self.fail(job, &e),
+        };
         let exit = loop {
-            let args = ytdlp::download_args(&self.config.tools, &ytdlp::Download {
+            let mut args = ytdlp::download_args(&self.config.tools, &ytdlp::Download {
                 url,
                 audio: job.format.as_deref() == Some("audio"),
                 quality: job.quality.as_deref().unwrap_or("best"),
@@ -232,6 +237,7 @@ impl Engine {
                 sub_langs: subs,
                 fragments: settings.fragments,
             });
+            args.splice(0..0, login.args.iter().cloned());
             let mut written: Option<Instant> = None;
             let Some(exit) = self.run(&job.id, &self.config.tools.ytdlp, &args, |line| {
                 let Some(Line::Progress { finished, percent, speed, eta, title }) = ytdlp::parse_line(line) else { return };
@@ -571,7 +577,23 @@ impl Engine {
 
     pub fn flat_info(&self, url: &str) -> Result<serde_json::Value, String> {
         let url = ytdlp::check_url(url)?;
-        let out = self.ytdlp_output(&ytdlp::resolve_args(&self.config.tools, url))?;
+        self.json_from_site(ytdlp::resolve_args(&self.config.tools, url))
+    }
+
+    pub fn search(&self, query: &str) -> Result<Vec<ytdlp::Found>, String> {
+        let args = ytdlp::search_args(&self.config.tools, query, 15)?;
+        Ok(ytdlp::parse_search(&self.json_from_site(args)?))
+    }
+
+    fn login(&self, choice: &str) -> Result<login::Login, String> {
+        login::for_run(choice, &self.config.home, &self.tmp_dir())
+    }
+
+    fn json_from_site(&self, mut args: Vec<OsString>) -> Result<serde_json::Value, String> {
+        let choice = self.settings.read().unwrap().cookies.clone();
+        let login = self.login(&choice)?;
+        args.splice(0..0, login.args.iter().cloned());
+        let out = self.ytdlp_output(&args).map_err(|e| ytdlp::explain(&e, None))?;
         serde_json::from_str(&out).map_err(|_| "Nothing could be read from that link.".into())
     }
 

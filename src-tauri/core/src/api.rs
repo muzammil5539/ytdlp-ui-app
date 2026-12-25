@@ -2,7 +2,7 @@
 use crate::db::Job;
 use crate::engine::{now, Engine};
 use crate::settings::Settings;
-use crate::{convert, fields, schedule, ytdlp};
+use crate::{convert, fields, login, schedule, ytdlp};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -68,13 +68,23 @@ pub fn handle(engine: &Arc<Engine>, method: &str, path: &str, payload: Value) ->
         }
         ("GET", ["jobs"]) => Ok(json!(engine.db.jobs("ORDER BY created_at DESC, rowid DESC", []))),
         ("POST", ["resolve"]) => Ok(resolve(engine, &text(&payload, "url"))),
+        ("POST", ["search"]) => Ok(json!(engine.search(&text(&payload, "query"))?)),
+        ("POST", ["cookies"]) => {
+            login::import(std::path::Path::new(text(&payload, "path").trim()), &engine.config.home)?;
+            choose_cookies(engine, "file".into())
+        }
+        ("DELETE", ["cookies"]) => {
+            let _ = std::fs::remove_file(login::stored(&engine.config.home));
+            choose_cookies(engine, String::new())
+        }
         ("POST", ["download"]) => {
             let o: Options = body(&payload)?;
             o.check()?;
             let url = text(&payload, "url");
             let url = ytdlp::check_url(&url)?;
+            let title = Some(text(&payload, "title")).filter(|t| !t.is_empty());
             let id = engine.add_job(Job {
-                url: url.into(), status: "queued".into(), format: Some(o.format), quality: Some(o.quality),
+                url: url.into(), title, status: "queued".into(), format: Some(o.format), quality: Some(o.quality),
                 save_dir: Some(save_dir(&o.save_dir)), ..Default::default()
             });
             engine.pump();
@@ -155,13 +165,7 @@ pub fn handle(engine: &Arc<Engine>, method: &str, path: &str, payload: Value) ->
             Ok(json!(done))
         }
         ("GET", ["settings"]) => Ok(json!(*engine.settings.read().unwrap())),
-        ("POST", ["settings"]) => {
-            let s: Settings = body::<Settings>(&payload)?.clamped();
-            s.save(&engine.config.home.join("settings.json")).map_err(|e| e.to_string())?;
-            *engine.settings.write().unwrap() = s.clone();
-            engine.pump();
-            Ok(json!(s))
-        }
+        ("POST", ["settings"]) => save(engine, body(&payload)?),
         ("POST", ["engine", "update"]) => Ok(json!({"message": engine.update_engine()?})),
         ("POST", ["engine", "rollback"]) => {
             engine.rollback_engine()?;
@@ -169,6 +173,21 @@ pub fn handle(engine: &Arc<Engine>, method: &str, path: &str, payload: Value) ->
         }
         _ => Err(format!("No such command: {method} {path}")),
     }
+}
+
+fn choose_cookies(engine: &Arc<Engine>, choice: String) -> Result<Value, String> {
+    // the read lock has to be gone before `save` takes the write lock
+    let mut s = engine.settings.read().unwrap().clone();
+    s.cookies = choice;
+    save(engine, s)
+}
+
+fn save(engine: &Arc<Engine>, s: Settings) -> Result<Value, String> {
+    let s = s.clamped();
+    s.save(&engine.config.home.join("settings.json")).map_err(|e| e.to_string())?;
+    *engine.settings.write().unwrap() = s.clone();
+    engine.pump();
+    Ok(json!(s))
 }
 
 /// Errors come back as data: the UI then queues the raw link anyway.

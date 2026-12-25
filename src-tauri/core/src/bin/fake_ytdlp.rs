@@ -15,7 +15,10 @@ fn main() {
     let url = args.last().cloned().unwrap_or_default();
     let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
     if args.iter().any(|a| a == "-J") {
-        if url.contains("playlist") {
+        if url.starts_with("ytsearch") {
+            // echoes the cookie option back so a test can see it was passed
+            println!(r#"{{"entries":[{{"url":"https://full/a","title":"{}","duration":5}}]}}"#, after("--cookies").map_or("anonymous".into(), |c| std::fs::read_to_string(c).map_or("unreadable".into(), |t| format!("{} lines", t.lines().count()))));
+        } else if url.contains("playlist") {
             println!(r#"{{"title":"Mix","entries":[{{"title":"A","url":"https://full/a"}},{{"title":"B","url":"abc123"}},null]}}"#);
         } else if url.contains("empty") {
             println!(r#"{{"title":"recommended","entries":[]}}"#);

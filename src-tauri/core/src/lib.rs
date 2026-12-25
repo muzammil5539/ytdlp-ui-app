@@ -1,7 +1,9 @@
 pub mod api;
+pub mod clip;
 pub mod convert;
 pub mod db;
 pub mod engine;
+pub mod login;
 pub mod migrate;
 pub mod proc;
 pub mod schedule;

@@ -86,6 +86,44 @@ pub fn resolve_args(tools: &Tools, url: &str) -> Vec<OsString> {
     a
 }
 
+/// `ytsearchN:` is built here, so a query can never be read as a link or an option.
+pub fn search_args(tools: &Tools, query: &str, count: u32) -> Result<Vec<OsString>, String> {
+    let query = query.trim();
+    if query.is_empty() || query.len() > 200 || query.contains(char::is_control) {
+        return Err("Type a few words to search for.".into());
+    }
+    Ok(resolve_args(tools, &format!("ytsearch{count}:{query}")))
+}
+
+#[derive(Debug, serde::Serialize, PartialEq)]
+pub struct Found {
+    pub url: String,
+    pub title: String,
+    pub channel: String,
+    /// seconds; absent for live streams
+    pub duration: Option<f64>,
+    pub thumbnail: Option<String>,
+}
+
+pub fn parse_search(info: &Value) -> Vec<Found> {
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    info["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let url = text(&e["url"]).filter(|u| check_url(u).is_ok())?;
+            Some(Found {
+                title: text(&e["title"]).unwrap_or_else(|| url.clone()),
+                channel: text(&e["channel"]).or_else(|| text(&e["uploader"])).unwrap_or_default(),
+                duration: e["duration"].as_f64(),
+                thumbnail: e["thumbnails"].as_array().and_then(|t| t.first()).and_then(|t| text(&t["url"])),
+                url,
+            })
+        })
+        .collect()
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Line {
     Progress { finished: bool, percent: Option<f64>, speed: Option<f64>, eta: Option<i64>, title: Option<String> },
@@ -128,11 +166,17 @@ pub fn explain(err: &str, age: Option<i64>) -> String {
     let err = if err.is_empty() { "Download failed" } else { err };
     let low = err.to_lowercase();
     let looks_stale = ["403", "forbidden", "unable to extract", "nsig"].iter().any(|s| low.contains(s));
+    if ["cookie database", "failed to decrypt", "cookies database", "could not decrypt"].iter().any(|s| low.contains(s)) {
+        return format!("{err}\n\nThe browser's cookies could not be read. Close that browser and retry, or export a cookies.txt and import it in Settings.");
+    }
+    if ["sign in", "log in", "login required", "private video", "members-only", "confirm your age"].iter().any(|s| low.contains(s)) {
+        return format!("{err}\n\nThis needs an account. Choose your browser under Site logins in Settings, then press Retry.");
+    }
     match age {
         Some(days) if looks_stale && days > STALE_AFTER_DAYS => format!(
             "{err}\n\nThe downloader engine is {days} days old, which is the usual cause. Update it in Settings, then press Retry."
         ),
-        _ if looks_stale => format!("{err}\n\nIf this keeps happening, update the downloader engine in Settings, then press Retry."),
+        _ if looks_stale => format!("{err}\n\nIf this keeps happening, update the downloader engine in Settings, then press Retry. If the video needs an account, set up Site logins there."),
         _ if low.contains("no space left") => format!("{err}\n\nThe disk is full. Free some space, then press Retry."),
         _ => err.to_owned(),
     }
@@ -193,12 +237,31 @@ mod tests {
     }
 
     #[test]
+    fn search_stays_a_search_and_bad_results_are_dropped() {
+        let a = search_args(&tools(), " --exec rm ", 5).unwrap();
+        assert_eq!(a.last().unwrap(), "ytsearch5:--exec rm");
+        assert_eq!(a[a.len() - 2], "--");
+        assert!(search_args(&tools(), "  ", 5).is_err() && search_args(&tools(), "a\nb", 5).is_err());
+        let info = serde_json::json!({"entries": [
+            {"url": "https://www.youtube.com/watch?v=a", "title": "A", "channel": "C", "duration": 61, "thumbnails": [{"url": "https://i.ytimg.com/a.jpg"}]},
+            {"url": "https://www.youtube.com/watch?v=live", "uploader": "U"},
+            {"url": "file:///etc/passwd"}, null
+        ]});
+        let found = parse_search(&info);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].channel.as_str(), found[0].duration), ("C", Some(61.0)));
+        assert_eq!((found[1].channel.as_str(), found[1].duration, found[1].title.as_str()), ("U", None, "https://www.youtube.com/watch?v=live"));
+    }
+
+    #[test]
     fn errors_say_what_to_do() {
         let raw = "ERROR: HTTP Error 403: Forbidden";
         let out = explain(raw, Some(150));
         assert!(out.contains(raw) && out.contains("150 days old") && out.contains("Settings"));
         assert!(explain(raw, Some(3)).contains("update the downloader engine"));
-        assert_eq!(explain("ERROR: Private video", Some(150)), "ERROR: Private video");
+        assert_eq!(explain("ERROR: Video unavailable", Some(150)), "ERROR: Video unavailable");
+        assert!(explain("ERROR: Private video", Some(3)).contains("Site logins"));
+        assert!(explain("ERROR: Could not copy Chrome cookie database", None).contains("cookies.txt"));
         assert_eq!(explain("", None), "Download failed");
         assert!(age_days("2020.01.01").unwrap() > 2000 && age_days("nightly").is_none());
     }

@@ -14,11 +14,15 @@ pub struct Settings {
     pub notifications: bool,
     /// use a GPU encoder for MP4/MKV when one works
     pub hardware: bool,
+    /// offer links that appear on the clipboard
+    pub watch_clipboard: bool,
+    /// "" for none, a browser name, or "file" for an imported cookies.txt
+    pub cookies: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { max_concurrent: 3, min_free_gb: 5.0, sub_langs: String::new(), fragments: 10, close_to_tray: true, notifications: true, hardware: true }
+        Settings { max_concurrent: 3, min_free_gb: 5.0, sub_langs: String::new(), fragments: 10, close_to_tray: true, notifications: true, hardware: true, watch_clipboard: false, cookies: String::new() }
     }
 }
 

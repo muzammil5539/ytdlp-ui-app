@@ -499,3 +499,20 @@ fn hardware_encoding_works_or_falls_back() {
     assert_eq!(r.probe(&job).3[0], "h264:640");
     println!("hardware encoder on this machine: {:?}", r.engine.hardware());
 }
+
+// ---------------------------------------------------------------- search and logins
+
+#[test]
+fn searching_uses_the_imported_cookies_and_leaves_no_copy() {
+    let r = rig();
+    let title = |r: &Rig| r.call("POST", "/search", json!({"query": "cats"})).unwrap()[0]["title"].clone();
+    assert_eq!(title(&r), "anonymous");
+    let file = r.dir.path().join("exported.txt");
+    std::fs::write(&file, "# Netscape HTTP Cookie File\n.x.test\tTRUE\t/\tFALSE\t0\tsid\tsecret\n").unwrap();
+    r.call("POST", "/cookies", json!({"path": file})).unwrap();
+    assert_eq!(title(&r), "2 lines");
+    assert!(std::fs::read_dir(r.engine.config.home.join("tmp")).unwrap().next().is_none());
+    r.call("DELETE", "/cookies", json!(null)).unwrap();
+    assert_eq!(title(&r), "anonymous");
+    assert!(!r.engine.config.home.join("cookies.txt").exists());
+}

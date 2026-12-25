@@ -161,6 +161,7 @@ dialog form { display: flex; flex-direction: column; max-height: 84vh; }
     <div class="brand">Reelhaul<small>download, schedule, convert</small></div>
     <nav aria-label="Sections">
       <button data-view="queue" aria-current="page">Queue <span class="count" id="nQueue"></span></button>
+      <button data-view="search">YouTube search</button>
       <button data-view="schedules">Schedules <span class="count" id="nSched"></span></button>
       <button data-view="convert">Convert</button>
       <button data-view="settings">Settings</button>
@@ -171,6 +172,7 @@ dialog form { display: flex; flex-direction: column; max-height: 84vh; }
   <main>
     <!-- ============ QUEUE ============ -->
     <section id="view-queue">
+      <div class="card" id="offer" hidden role="status"><div class="row"><div class="field grow"><strong>Link copied</strong><span class="mono" id="offerUrl" style="overflow-wrap:anywhere"></span></div><button class="btn primary" type="button" id="offerGo">Download</button><button class="btn" type="button" id="offerNo">Dismiss</button></div></div>
       <h1>Queue</h1>
       <p class="lede">Paste a video or playlist link. Downloads resume after a restart.</p>
 
@@ -199,6 +201,14 @@ dialog form { display: flex; flex-direction: column; max-height: 84vh; }
     </section>
 
     <!-- ============ SCHEDULES ============ -->
+    <section id="view-search" hidden>
+      <h1>YouTube search</h1>
+      <p class="lede">Searches YouTube only. To download from another site, paste its link on the Queue page.</p>
+      <form class="card" id="findForm"><div class="row"><div class="field grow"><label for="findQ">Search YouTube</label><input type="text" id="findQ" required maxlength="200"></div><button class="btn primary" type="submit" id="findBtn">Search</button></div></form>
+      <div id="found"></div>
+      <div class="row" id="foundBar" hidden><button class="btn primary" type="button" id="foundGo">Download selected</button><span class="mono">Uses the type, quality and folder chosen on the Queue page.</span></div>
+    </section>
+
     <section id="view-schedules" hidden>
       <h1>Schedules</h1>
       <p class="lede">Check a channel or playlist on a timer and download only what’s new. Schedules run while Reelhaul is open, including in the tray.</p>
@@ -290,8 +300,16 @@ dialog form { display: flex; flex-direction: column; max-height: 84vh; }
           <label class="check"><input type="checkbox" id="stNotify"> Notify when a job finishes or fails</label>
           <label class="check"><input type="checkbox" id="stAuto"> Start at login</label>
           <label class="check"><input type="checkbox" id="stHw"> Use the graphics card to convert when it works</label>
-          <button class="btn primary" type="submit">Save</button>
+          <label class="check"><input type="checkbox" id="stClip"> Offer to download links I copy</label>
         </div>
+        <div class="row" style="margin-top:12px">
+          <div class="field" style="flex:0 0 280px"><label for="stCookies">Site logins: use cookies from</label>
+            <select id="stCookies"><option value="">Nowhere (signed out)</option><option value="firefox">Firefox</option><option value="chrome">Chrome</option><option value="chromium">Chromium</option><option value="brave">Brave</option><option value="edge">Edge</option><option value="opera">Opera</option><option value="vivaldi">Vivaldi</option><option value="file">Imported cookies.txt</option></select></div>
+          <div class="field grow"><label for="stJar">Or import a cookies.txt <span style="opacity:.6">(if your browser cannot be read)</span></label><input type="text" id="stJar" placeholder="/path/to/cookies.txt"></div>
+          <button class="btn" type="button" id="jarImport">Import</button><button class="btn" type="button" id="jarDrop">Forget imported</button>
+        </div>
+        <p class="lede" style="margin:8px 0 12px">For videos your account may watch. Copy-protected (DRM) streams cannot be downloaded.</p>
+        <div class="row"><button class="btn primary" type="submit">Save</button></div>
       </form>
       <form class="card" id="impForm">
         <h2>Import from the old app</h2>
@@ -328,7 +346,7 @@ const I = {
 };
 const ico = (name, act, id, label, cls = '') => `<button class="ico ${cls}" data-act="${act}" data-id="${esc(id)}" title="${label}" aria-label="${label}"><svg viewBox="0 0 16 16">${I[name]}</svg></button>`;
 
-const VIEWS = ['queue', 'schedules', 'convert', 'settings'];
+const VIEWS = ['queue', 'search', 'schedules', 'convert', 'settings'];
 let jobs = [], scheds = [], cfg = {}, filter = store.get('filter', 'all'), view = VIEWS.find(v => '#' + v === location.hash) || store.get('view', 'queue');
 const expanded = new Set();
 const ACTIVE = ['queued', 'starting', 'downloading', 'processing'];
@@ -602,7 +620,7 @@ $('#cvForm').addEventListener('submit', guard(async e => {
 async function loadSettings() {
   const [s, a] = await Promise.all([api('/settings'), api('/autostart')]);
   $('#stMax').value = s.max_concurrent; $('#stFrag').value = s.fragments; $('#stFree').value = s.min_free_gb; $('#stSubs').value = s.sub_langs;
-  $('#stTray').checked = s.close_to_tray; $('#stNotify').checked = s.notifications; $('#stHw').checked = s.hardware; $('#stAuto').checked = a.enabled;
+  $('#stTray').checked = s.close_to_tray; $('#stNotify').checked = s.notifications; $('#stHw').checked = s.hardware; $('#stClip').checked = s.watch_clipboard; $('#stCookies').value = s.cookies; $('#stAuto').checked = a.enabled;
   await loadConfig();
 }
 async function loadConfig() {
@@ -614,7 +632,7 @@ async function loadConfig() {
 $('#setForm').addEventListener('submit', guard(async e => {
   e.preventDefault();
   await api('/settings', 'POST', { max_concurrent: +$('#stMax').value, fragments: +$('#stFrag').value, min_free_gb: +$('#stFree').value,
-    sub_langs: $('#stSubs').value, close_to_tray: $('#stTray').checked, notifications: $('#stNotify').checked, hardware: $('#stHw').checked });
+    sub_langs: $('#stSubs').value, close_to_tray: $('#stTray').checked, notifications: $('#stNotify').checked, hardware: $('#stHw').checked, watch_clipboard: $('#stClip').checked, cookies: $('#stCookies').value });
   await api('/autostart', 'POST', { enabled: $('#stAuto').checked });
   await loadSettings(); toast('Settings saved');
 }));
@@ -630,6 +648,36 @@ $('#impForm').addEventListener('submit', guard(async e => {
   const r = await api('/import', 'POST', { path: $('#impDir').value });
   toast(`Imported ${r.jobs} jobs and ${r.schedules} schedules`); refresh();
 }));
+
+/* ---------- logins ---------- */
+$('#jarImport').onclick = guard(async () => { await api('/cookies', 'POST', { path: $('#stJar').value }); $('#stJar').value = ''; await loadSettings(); toast('Cookies imported'); });
+$('#jarDrop').onclick = guard(async () => { await api('/cookies', 'DELETE'); await loadSettings(); toast('Imported cookies removed'); });
+
+/* ---------- search ---------- */
+let found = [];
+const length = s => s == null ? 'Live' : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+$('#findForm').addEventListener('submit', guard(async e => {
+  e.preventDefault();
+  const btn = $('#findBtn'); btn.disabled = true; btn.textContent = 'Searching…';
+  try {
+    found = await api('/search', 'POST', { query: $('#findQ').value });
+    $('#found').innerHTML = found.map((v, i) => `<label class="card" style="display:flex;gap:12px;align-items:center;padding:10px;margin-bottom:8px;font-family:var(--display);color:var(--ink)"><input type="checkbox" data-i="${i}">
+      ${v.thumbnail ? `<img src="${esc(v.thumbnail)}" alt="" width="120" loading="lazy">` : ''}<span><strong>${esc(v.title)}</strong><br><span class="mono">${esc(v.channel)} · ${length(v.duration)}</span></span></label>`).join('') || '<p class="lede">No results.</p>';
+    $('#foundBar').hidden = !found.length;
+  } finally { btn.disabled = false; btn.textContent = 'Search'; }
+}));
+$('#foundGo').onclick = guard(async () => {
+  const picks = [...document.querySelectorAll('#found input:checked')].map(b => found[b.dataset.i]);
+  if (!picks.length) return toast('Select at least one video.', true);
+  for (const v of picks) await api('/download', 'POST', { url: v.url, title: v.title, ...opts() });
+  document.querySelectorAll('#found input:checked').forEach(b => b.checked = false);
+  toast(`Queued ${picks.length} video${picks.length > 1 ? 's' : ''}`); setView('queue'); refresh();
+});
+
+/* ---------- clipboard ---------- */
+TAURI.event.listen('clipboard-link', e => { $('#offerUrl').textContent = e.payload; $('#offer').hidden = false; setView('queue'); });
+$('#offerNo').onclick = () => $('#offer').hidden = true;
+$('#offerGo').onclick = () => { $('#url').value = $('#offerUrl').textContent; $('#offer').hidden = true; $('#dlForm').requestSubmit(); };
 
 /* ---------- boot ---------- */
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => setView(b.dataset.view));

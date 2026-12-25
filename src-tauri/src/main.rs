@@ -9,6 +9,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
@@ -69,6 +70,23 @@ fn route(app: &AppHandle, engine: &Arc<Engine>, method: &str, path: &str, body: 
         return Ok(json!({"enabled": auto.is_enabled().unwrap_or(false)}));
     }
     reelhaul_core::api::handle(engine, method, path, body)
+}
+
+/// Looks at the clipboard only while the setting is on. Under Wayland a background window may
+/// not be allowed to, so focusing the window looks too.
+fn look_at_clipboard(app: &AppHandle) {
+    static WATCHER: std::sync::LazyLock<std::sync::Mutex<reelhaul_core::clip::Watcher>> = std::sync::LazyLock::new(Default::default);
+    let mut watcher = WATCHER.lock().unwrap();
+    if !app.state::<Arc<Engine>>().settings.read().unwrap().watch_clipboard {
+        return watcher.off();
+    }
+    let text = app.clipboard().read_text().unwrap_or_default();
+    let Some(link) = watcher.see(&text) else { return };
+    let _ = app.emit("clipboard-link", link);
+    let visible = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(true));
+    if !visible {
+        let _ = app.notification().builder().title("Link copied").body("Open Reelhaul to download it.").show();
+    }
 }
 
 fn show(app: &AppHandle) {
@@ -138,6 +156,7 @@ fn main() {
     trace("main");
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -148,6 +167,11 @@ fn main() {
             let engine = build_engine(app.handle())?;
             app.manage(engine.clone());
             engine.start();
+            let watching = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                look_at_clipboard(&watching);
+            });
 
             let open = MenuItem::with_id(app, "open", "Open Reelhaul", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -165,6 +189,10 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::Focused(true) = event {
+                let app = window.app_handle().clone();
+                std::thread::spawn(move || look_at_clipboard(&app));
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.state::<Arc<Engine>>().settings.read().unwrap().close_to_tray {
                     api.prevent_close();
