@@ -262,6 +262,12 @@ pub fn unique_path(p: &Path) -> PathBuf {
     out
 }
 
+/// Where the bar goes for `fraction` of the pass covering `from..to`. A retry starts ffmpeg over,
+/// so it never goes below `peak`; 100 is left for the finished job.
+pub fn progress(peak: f64, from: f64, to: f64, fraction: f64) -> f64 {
+    (from + fraction.clamp(0.0, 1.0) * (to - from)).min(99.0).max(peak)
+}
+
 /// Files a dropped folder contributes.
 pub fn is_media(p: &Path) -> bool {
     const EXT: [&str; 16] = ["mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "m4v", "mpg", "ts", "mp3", "m4a", "opus", "ogg", "wav", "flac"];
@@ -321,6 +327,13 @@ mod tests {
         assert!(bad(Options { target_mb: Some(5.0), ..Default::default() }, "gif"));
         assert!(bad(Options { gif_fps: Some(0), ..Default::default() }, "gif"));
         assert_eq!(Options { trim_start: Some(1.0), ..Default::default() }.length(10.0), 9.0);
+    }
+
+    #[test]
+    fn a_retried_encode_does_not_move_the_bar_backwards() {
+        assert_eq!(progress(0.0, 50.0, 100.0, 0.5), 75.0);
+        assert_eq!(progress(75.0, 0.0, 50.0, 0.1), 75.0);
+        assert_eq!(progress(75.0, 50.0, 100.0, 1.0), 99.0);
     }
 
     #[test]

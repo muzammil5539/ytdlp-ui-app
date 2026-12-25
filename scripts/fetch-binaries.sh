@@ -18,10 +18,12 @@ get $deno/$z; get $deno/$z.sha256sum
 sha256sum -c $z.sha256sum
 unzip -q $z
 
-ff=https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download
-t=ffmpeg-master-latest-linux64-gpl.tar.xz
-get $ff/$t; get $ff/checksums.sha256
-grep -E " $t\$" checksums.sha256 | sha256sum -c -
+# A pinned release-branch build, so what ships is what was tested. Month-end tags are kept upstream
+# for two years; to move on, change the tag, the file name and its sum together.
+ff=https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45
+t=ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz
+get $ff/$t
+echo "3bd3f0fbc19de29dc1ab395ca8539cd4f202d6a95be6a7ff7a8e2ddb966f92da  $t" | sha256sum -c -
 tar -xJf $t
 
 install -m755 yt-dlp_linux "$dest/yt-dlp"

@@ -310,7 +310,7 @@ impl Engine {
     }
 
     /// One ffmpeg run, mapped onto `from..to` of the job's progress bar.
-    fn ffmpeg(&self, job: &Job, args: &[OsString], seconds: f64, from: f64, to: f64) -> Option<Exit> {
+    fn ffmpeg(&self, job: &Job, args: &[OsString], seconds: f64, from: f64, to: f64, peak: &mut f64) -> Option<Exit> {
         let (mut done, mut rate, mut written) = (0.0, 0.0, Instant::now());
         self.run(&job.id, &self.config.tools.ffmpeg, args, |line| {
             let Some((key, val)) = line.split_once('=') else { return };
@@ -319,9 +319,9 @@ impl Engine {
                 "speed" => rate = val.trim().trim_end_matches('x').parse().unwrap_or(rate),
                 "progress" if seconds > 0.0 && written.elapsed() >= Duration::from_secs(1) => {
                     written = Instant::now();
-                    let pct = from + (done / seconds).clamp(0.0, 1.0) * (to - from);
+                    *peak = convert::progress(*peak, from, to, done / seconds);
                     let eta = (rate > 0.0 && to >= 99.0).then(|| ((seconds - done).max(0.0) / rate) as i64);
-                    self.db.update("jobs", &job.id, Some(RUNNING), fields!(percent: (pct.min(99.0) * 10.0).round() / 10.0, eta: eta));
+                    self.db.update("jobs", &job.id, Some(RUNNING), fields!(percent: (*peak * 10.0).round() / 10.0, eta: eta));
                     self.changed();
                 }
                 _ => {}
@@ -361,13 +361,14 @@ impl Engine {
         let wants_hardware = self.settings.read().unwrap().hardware && convert::VIDEO.contains(&target) && rate.is_none() && !options.fast;
         let mut hardware = if wants_hardware { self.hardware() } else { None };
         let mut retried = false;
+        let mut peak = 0.0;
         let failure = loop {
             let _ = std::fs::remove_file(&partial);
             let passes = convert::passes(&convert::Request { src: &src, out: &partial, target, height, options: &options, rate, hardware, passlog: &passlog });
             let share = 100.0 / passes.len() as f64;
             let mut failed = None;
             for (n, args) in passes.iter().enumerate() {
-                match self.ffmpeg(job, args, seconds, n as f64 * share, (n + 1) as f64 * share) {
+                match self.ffmpeg(job, args, seconds, n as f64 * share, (n + 1) as f64 * share, &mut peak) {
                     Some(exit) if exit.ok => {}
                     Some(exit) => {
                         failed = Some(exit.error.unwrap_or_else(|| "ffmpeg failed".into()));
