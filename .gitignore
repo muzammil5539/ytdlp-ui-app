@@ -16,3 +16,8 @@ server.log
 # Local agent tooling (not part of the app)
 .agents/
 .taste-skill/
+
+# Rust app
+src-tauri/target/
+src-tauri/binaries/
+src-tauri/gen/

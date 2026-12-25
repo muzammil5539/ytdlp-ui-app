@@ -1,0 +1,170 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use reelhaul_core::engine::{Config, Engine, Event};
+use reelhaul_core::ytdlp::Tools;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
+
+type Queue<'a> = State<'a, Arc<Engine>>;
+
+/// The one command the UI calls. Desktop-only routes are handled here, the rest in core.
+#[tauri::command]
+async fn api(app: AppHandle, engine: Queue<'_>, method: String, path: String, body: Option<Value>) -> Result<Value, String> {
+    let engine = engine.inner().clone();
+    let body = body.unwrap_or(Value::Null);
+    // commands can block on yt-dlp or a native dialog, so keep them off the async workers
+    tauri::async_runtime::spawn_blocking(move || route(&app, &engine, &method, &path, body))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn route(app: &AppHandle, engine: &Arc<Engine>, method: &str, path: &str, body: Value) -> Result<Value, String> {
+    if let Some(mode) = path.strip_prefix("/browse?mode=") {
+        let dialog = app.dialog().file();
+        let picked: Vec<String> = if mode == "files" {
+            dialog.blocking_pick_files().unwrap_or_default()
+        } else {
+            dialog.blocking_pick_folder().into_iter().collect()
+        }
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+        return Ok(json!({"path": picked.first().cloned().unwrap_or_default(), "paths": picked}));
+    }
+    if let Some(id) = path.strip_prefix("/open/") {
+        let job = engine.db.job(id).ok_or("That job no longer exists.")?;
+        let dir = engine.resolve_dir(job.save_dir.as_deref().unwrap_or(""));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Could not open the folder: {e}"))?;
+        app.opener()
+            .open_path(dir.to_string_lossy(), None::<&str>)
+            .map_err(|e| format!("Could not open the folder: {e}"))?;
+        return Ok(json!({"status": "ok"}));
+    }
+    if path == "/autostart" {
+        let auto = app.autolaunch();
+        if method == "POST" {
+            let want = body["enabled"].as_bool().unwrap_or(false);
+            if want { auto.enable() } else { auto.disable() }.map_err(|e| e.to_string())?;
+        }
+        return Ok(json!({"enabled": auto.is_enabled().unwrap_or(false)}));
+    }
+    reelhaul_core::api::handle(engine, method, path, body)
+}
+
+fn show(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn exe(name: &str) -> String {
+    if cfg!(windows) { format!("{name}.exe") } else { name.into() }
+}
+
+/// The install folder is read-only, so yt-dlp runs from a copy in the data folder that can update
+/// itself. A newer app release replaces the copy only if it ships a newer yt-dlp.
+fn seed_engine(bundled: &Path, working: &Path) -> std::io::Result<()> {
+    let version = |p: &Path| {
+        let mut c = std::process::Command::new(p);
+        c.args(["--ignore-config", "--version"]);
+        reelhaul_core::proc::no_window(&mut c);
+        c.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    let marker = working.with_extension("seeded");
+    let release = env!("CARGO_PKG_VERSION");
+    let seen = std::fs::read_to_string(&marker).unwrap_or_default() == release;
+    if !working.is_file() || (!seen && version(bundled) > version(working)) {
+        std::fs::create_dir_all(working.parent().unwrap_or(Path::new(".")))?;
+        std::fs::copy(bundled, working)?;
+    }
+    std::fs::write(marker, release)
+}
+
+fn build_engine(app: &AppHandle) -> Result<Arc<Engine>, Box<dyn std::error::Error>> {
+    let home = app.path().app_data_dir()?;
+    let bin = app.path().resource_dir()?.join("bin");
+    let working: PathBuf = home.join("engine").join(exe("yt-dlp"));
+    seed_engine(&bin.join(exe("yt-dlp")), &working)?;
+    let config = Config {
+        // minimal Linux setups have no XDG Downloads folder configured
+        downloads: app.path().download_dir().or_else(|_| app.path().home_dir().map(|h| h.join("Downloads")))?.join("Reelhaul"),
+        tools: Tools { ytdlp: working, ffmpeg: bin.join(exe("ffmpeg")), ffprobe: bin.join(exe("ffprobe")), deno: bin.join(exe("deno")) },
+        supervisor: vec![std::env::current_exe()?.into(), "--supervise".into()],
+        home,
+    };
+    let handle = app.clone();
+    Ok(Engine::new(config, move |event| match event {
+        Event::Changed => {
+            let _ = handle.emit("changed", ());
+        }
+        Event::Finished { title, error } => {
+            let notify = handle.try_state::<Arc<Engine>>().is_some_and(|e| e.settings.read().unwrap().notifications);
+            if notify {
+                let head = if error.is_some() { "Download or conversion failed" } else { "Finished" };
+                let _ = handle.notification().builder().title(head).body(title).show();
+            }
+        }
+    })?)
+}
+
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--supervise") {
+        std::process::exit(reelhaul_core::proc::supervise(args));
+    }
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .invoke_handler(tauri::generate_handler![api])
+        .setup(|app| {
+            let engine = build_engine(app.handle())?;
+            app.manage(engine.clone());
+            engine.start();
+
+            let open = MenuItem::with_id(app, "open", "Open Reelhaul", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            TrayIconBuilder::with_id("tray")
+                .icon(app.default_window_icon().cloned().ok_or("no icon")?)
+                .tooltip("Reelhaul")
+                .menu(&Menu::with_items(app, &[&open, &quit])?)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open" => show(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<Arc<Engine>>().settings.read().unwrap().close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    window.app_handle().exit(0);
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("could not start Reelhaul")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<Arc<Engine>>().shutdown();
+            }
+        });
+}
