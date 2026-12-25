@@ -49,7 +49,7 @@ fn migration_from_the_python_app() {
     assert_eq!(Path::new(&done.filepath.unwrap()), old.join("downloads/done.mp4"));
     assert_eq!(job("https://example.invalid/busy").status, "paused");
     // on Windows a path with no drive letter is on the old app's drive
-    assert_eq!(Path::new(&job("https://example.invalid/busy").save_dir.unwrap()), old.join("/elsewhere"));
+    assert_eq!(Path::new(&job("https://example.invalid/busy").save_dir.unwrap()), old.ancestors().last().unwrap().join("elsewhere"));
     assert_eq!(job("https://example.invalid/e1").status, "paused");
     assert_eq!(job("Season").status, "playlist");
     let legacy = job("https://example.invalid/old");
