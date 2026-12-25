@@ -34,6 +34,7 @@ pub struct Engine {
     running: Mutex<HashMap<String, proc::Stopper>>,
     closing: AtomicBool,
     version: Mutex<Option<String>>,
+    hardware: std::sync::OnceLock<Option<convert::Hardware>>,
     emit: Box<dyn Fn(Event) + Send + Sync>,
 }
 
@@ -60,7 +61,7 @@ impl Engine {
         std::fs::create_dir_all(config.home.join("tmp")).map_err(|e| e.to_string())?;
         let db = Db::open(&config.home.join("jobs.db")).map_err(|e| e.to_string())?;
         let settings = RwLock::new(Settings::load(&config.home.join("settings.json")));
-        Ok(Arc::new(Engine { db, config, settings, running: Default::default(), closing: false.into(), version: Default::default(), emit: Box::new(emit) }))
+        Ok(Arc::new(Engine { db, config, settings, running: Default::default(), closing: false.into(), version: Default::default(), hardware: Default::default(), emit: Box::new(emit) }))
     }
 
     /// Requeue whatever was mid-flight when the app stopped, then start the scheduler.
@@ -296,57 +297,116 @@ impl Engine {
         cmd.output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or(0.0)
     }
 
-    fn run_convert(&self, job: &Job) {
-        let src = PathBuf::from(&job.url);
-        let target = job.format.as_deref().unwrap_or("mp4");
-        let height: i64 = job.quality.as_deref().and_then(|q| q.parse().ok()).unwrap_or(0);
-        if !src.is_file() {
-            return self.fail(job, &format!("Source file not found: {}", src.display()));
-        }
-        let out_dir = PathBuf::from(job.save_dir.clone().unwrap_or_default());
-        if let Err(e) = std::fs::create_dir_all(&out_dir) {
-            return self.fail(job, &format!("Cannot create {}: {e}", out_dir.display()));
-        }
-        // Reserve the name under the lock so two conversions of one source cannot pick the same.
-        let out = {
-            let _guard = self.running.lock().unwrap();
-            let out = convert::unique_path(&out_dir.join(convert::out_name(&src, target, height)));
-            self.db.update("jobs", &job.id, Some(RUNNING), fields!(filepath: out.to_string_lossy().into_owned()));
-            out
-        };
-        // ffmpeg runs with -n, so it writes a temporary name we own and we rename on success.
-        let partial = out.with_file_name(format!(".{}.{target}", job.id));
-        let _ = std::fs::remove_file(&partial);
-        let duration = self.probe_duration(&src);
-        self.db.update("jobs", &job.id, Some(RUNNING), fields!(status: "downloading", percent: 0.0)); // UI says "Converting"
+    /// The first hardware H.264 encoder that really encodes here. Asked once per run.
+    pub fn hardware(&self) -> Option<convert::Hardware> {
+        *self.hardware.get_or_init(|| {
+            convert::Hardware::ALL.iter().copied().find(|h| {
+                let mut cmd = std::process::Command::new(&self.config.tools.ffmpeg);
+                cmd.args(h.probe_args()).stdin(std::process::Stdio::null());
+                proc::no_window(&mut cmd);
+                cmd.output().is_ok_and(|o| o.status.success())
+            })
+        })
+    }
+
+    /// One ffmpeg run, mapped onto `from..to` of the job's progress bar.
+    fn ffmpeg(&self, job: &Job, args: &[OsString], seconds: f64, from: f64, to: f64) -> Option<Exit> {
         let (mut done, mut rate, mut written) = (0.0, 0.0, Instant::now());
-        let exit = self.run(&job.id, &self.config.tools.ffmpeg, &convert::args(&src, &partial, target, height), |line| {
+        self.run(&job.id, &self.config.tools.ffmpeg, args, |line| {
             let Some((key, val)) = line.split_once('=') else { return };
             match key {
                 "out_time_us" => done = val.parse::<f64>().map(|v| v / 1e6).unwrap_or(done),
                 "speed" => rate = val.trim().trim_end_matches('x').parse().unwrap_or(rate),
-                "progress" if duration > 0.0 && written.elapsed() >= Duration::from_secs(1) => {
+                "progress" if seconds > 0.0 && written.elapsed() >= Duration::from_secs(1) => {
                     written = Instant::now();
-                    let pct = (done / duration * 100.0).clamp(0.0, 99.0);
-                    let eta = (rate > 0.0).then(|| ((duration - done) / rate) as i64);
-                    self.db.update("jobs", &job.id, Some(RUNNING), fields!(percent: (pct * 10.0).round() / 10.0, eta: eta));
+                    let pct = from + (done / seconds).clamp(0.0, 1.0) * (to - from);
+                    let eta = (rate > 0.0 && to >= 99.0).then(|| ((seconds - done).max(0.0) / rate) as i64);
+                    self.db.update("jobs", &job.id, Some(RUNNING), fields!(percent: (pct.min(99.0) * 10.0).round() / 10.0, eta: eta));
                     self.changed();
                 }
                 _ => {}
             }
-        });
-        match exit {
-            Some(e) if e.ok => {
+        })
+    }
+
+    fn run_convert(&self, job: &Job) {
+        let src = PathBuf::from(&job.url);
+        let target = job.format.as_deref().unwrap_or("mp4");
+        let height: i64 = job.quality.as_deref().and_then(|q| q.parse().ok()).unwrap_or(0);
+        let options: convert::Options = job.options.as_deref().and_then(|o| serde_json::from_str(o).ok()).unwrap_or_default();
+        if !src.is_file() {
+            return self.fail(job, &format!("Source file not found: {}", src.display()));
+        }
+        let source_length = self.probe_duration(&src);
+        let seconds = options.length(source_length);
+        if source_length > 0.0 && options.trim_start.is_some_and(|s| s >= source_length) {
+            return self.fail(job, &format!("The range starts after the end of this file ({source_length:.0} seconds long)."));
+        }
+        let mut rate = match options.target_mb.map(|mb| convert::bitrates(mb, seconds, target)) {
+            Some(Err(why)) => return self.fail(job, &why),
+            Some(Ok(rate)) => Some(rate),
+            None => None,
+        };
+        let out_dir = PathBuf::from(job.save_dir.clone().unwrap_or_default());
+        if let Err(e) = std::fs::create_dir_all(&out_dir) {
+            return self.fail(job, &format!("Cannot create {}: {e}", out_dir.display()));
+        }
+        let out = convert::unique_path(&out_dir.join(convert::out_name(&src, target, height, &options)));
+        // ffmpeg runs with -n, so it writes a temporary name we own and we rename on success.
+        let extension = out.extension().unwrap_or_default().to_string_lossy().into_owned();
+        let partial = out.with_file_name(format!(".{}.{extension}", job.id));
+        let passlog = self.tmp_dir().join(&job.id);
+        self.db.update("jobs", &job.id, Some(RUNNING), fields!(status: "downloading", percent: 0.0)); // UI says "Converting"
+
+        let wants_hardware = self.settings.read().unwrap().hardware && convert::VIDEO.contains(&target) && rate.is_none() && !options.fast;
+        let mut hardware = if wants_hardware { self.hardware() } else { None };
+        let mut retried = false;
+        let failure = loop {
+            let _ = std::fs::remove_file(&partial);
+            let passes = convert::passes(&convert::Request { src: &src, out: &partial, target, height, options: &options, rate, hardware, passlog: &passlog });
+            let share = 100.0 / passes.len() as f64;
+            let mut failed = None;
+            for (n, args) in passes.iter().enumerate() {
+                match self.ffmpeg(job, args, seconds, n as f64 * share, (n + 1) as f64 * share) {
+                    Some(exit) if exit.ok => {}
+                    Some(exit) => {
+                        failed = Some(exit.error.unwrap_or_else(|| "ffmpeg failed".into()));
+                        break;
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&partial); // stopped; Retry starts over
+                        return;
+                    }
+                }
+            }
+            if failed.is_some() && hardware.take().is_some() {
+                continue; // the encoder passed its test but not this file: fall back to software
+            }
+            if let (None, Some(mb), Some((v, a))) = (&failed, options.target_mb, rate) {
+                let size = std::fs::metadata(&partial).map(|m| m.len() as f64 / 1048576.0).unwrap_or(0.0);
+                if size > mb {
+                    if !retried {
+                        retried = true;
+                        let shrink = mb / size * 0.95;
+                        rate = Some(((v as f64 * shrink) as u32, (a as f64 * if v == 0 { shrink } else { 1.0 }) as u32));
+                        continue;
+                    }
+                    failed = Some(format!("The result is {size:.1} MB, over the {mb} MB target. Trim the file or lower its resolution."));
+                }
+            }
+            break failed;
+        };
+        match failure {
+            None => {
                 let out = convert::unique_path(&out);
                 match std::fs::rename(&partial, &out) {
                     Ok(()) => self.complete(job, Some(&out.to_string_lossy())),
                     Err(e) => self.fail(job, &format!("Could not save the result: {e}")),
                 }
             }
-            Some(e) => self.fail(job, e.error.as_deref().unwrap_or("ffmpeg failed")),
-            None => {}
+            Some(why) => self.fail(job, &why),
         }
-        let _ = std::fs::remove_file(&partial); // a half-written file is useless; Retry starts over
+        let _ = std::fs::remove_file(&partial);
     }
 
     // ------------------------------------------------------------ paths
@@ -381,7 +441,7 @@ impl Engine {
         self.db.insert("jobs", fields!(
             id: id, url: job.url, status: job.status, format: job.format, quality: job.quality, save_dir: job.save_dir,
             parent_id: job.parent_id, file_prefix: job.file_prefix, title: job.title, schedule_id: job.schedule_id,
-            kind: job.kind, percent: 0.0, created_at: now(),
+            kind: job.kind, options: job.options, percent: 0.0, created_at: now(),
         ));
         id
     }

@@ -21,8 +21,13 @@ impl Drop for Rig {
     }
 }
 
+/// The bundled binary if it has been fetched, since that is what ships; otherwise whatever is on PATH.
 fn on_path(name: &str) -> std::path::PathBuf {
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.into() };
+    let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../binaries").join(&exe);
+    if bundled.is_file() {
+        return bundled;
+    }
     std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join(&exe)).find(|p| p.is_file()).unwrap_or_else(|| exe.into())
 }
 
@@ -74,7 +79,7 @@ impl Rig {
         self.engine.db.job(id).unwrap()
     }
     fn wait(&self, what: &str, done: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(120);
         while !done() {
             assert!(Instant::now() < end, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
@@ -378,4 +383,119 @@ fn a_real_conversion_keeps_the_source_and_never_overwrites() {
     assert_eq!(std::fs::read(r.dir.path().join("clip.mp4")).unwrap(), b"mine");
     let hidden = std::fs::read_dir(r.dir.path()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with('.')).count();
     assert_eq!(hidden, 0, "a partial file was left behind");
+}
+
+// ---------------------------------------------------------------- converter additions, real ffmpeg
+
+impl Rig {
+    fn clip(&self, name: &str, seconds: u32) -> std::path::PathBuf {
+        let path = self.dir.path().join(name);
+        let made = std::process::Command::new(&self.engine.config.tools.ffmpeg)
+            .args(["-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc2=size=640x360:rate=25:duration={seconds}"))
+            .args(["-f", "lavfi", "-i"])
+            .arg(format!("sine=duration={seconds}"))
+            .args(["-shortest", "-g", "25"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        path
+    }
+
+    fn convert(&self, body: Value) -> Job {
+        self.call("POST", "/convert", body).unwrap();
+        self.wait("conversion", || self.engine.db.jobs("", []).iter().all(|j| j.status == "completed" || j.status == "error"));
+        let job = self.engine.db.jobs("ORDER BY created_at DESC, rowid DESC", []).remove(0);
+        self.engine.clear_finished();
+        job
+    }
+
+    /// (format, duration, size in MB, "codec:width" per stream)
+    fn probe(&self, job: &Job) -> (String, f64, f64, Vec<String>) {
+        assert_eq!(job.status, "completed", "{:?}", job.error);
+        let path = job.filepath.clone().unwrap();
+        let out = std::process::Command::new(&self.engine.config.tools.ffprobe)
+            .args(["-v", "error", "-of", "json", "-show_format", "-show_streams", &path])
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let streams = v["streams"].as_array().unwrap().iter()
+            .map(|s| format!("{}:{}", s["codec_name"].as_str().unwrap(), s["width"].as_u64().unwrap_or(0)))
+            .collect();
+        (
+            v["format"]["format_name"].as_str().unwrap().into(),
+            v["format"]["duration"].as_str().unwrap().parse().unwrap(),
+            std::fs::metadata(path).unwrap().len() as f64 / 1048576.0,
+            streams,
+        )
+    }
+}
+
+#[test]
+fn compress_to_size_lands_under_the_target_and_refuses_the_impossible() {
+    let r = rig();
+    let src = r.clip("big.mp4", 10);
+    for target in ["mp4", "webm", "mp3"] {
+        let job = r.convert(json!({"sources": [src], "format": target, "options": {"target_mb": 0.5}}));
+        let (_, duration, size, _) = r.probe(&job);
+        assert!(size <= 0.5 && size > 0.2, "{target}: {size} MB");
+        assert!((duration - 10.0).abs() < 0.3, "{target}: {duration}");
+    }
+    let job = r.convert(json!({"sources": [src], "format": "mp4", "options": {"target_mb": 0.05}}));
+    assert_eq!(job.status, "error");
+    assert!(job.error.unwrap().contains("at least"));
+}
+
+#[test]
+fn trim_exact_and_fast() {
+    let r = rig();
+    let src = r.clip("long.mkv", 8);
+    let exact = r.convert(json!({"sources": [src], "format": "mp4", "options": {"trim_start": 2.5, "trim_end": 5.0}}));
+    let (format, duration, _, streams) = r.probe(&exact);
+    assert!(format.contains("mp4") && (duration - 2.5).abs() < 0.15, "{format} {duration}");
+    assert_eq!(streams[0], "h264:640");
+
+    let fast = r.convert(json!({"sources": [src], "format": "mp4", "options": {"trim_start": 2.0, "trim_end": 5.0, "fast": true}}));
+    assert!(fast.filepath.clone().unwrap().ends_with("long [trim].mkv"));
+    let (format, duration, _, _) = r.probe(&fast);
+    // stream copy can only start on a keyframe: up to one interval early, never late
+    assert!(format.contains("matroska") && (2.9..=4.4).contains(&duration), "{format} {duration}");
+
+    let late = r.convert(json!({"sources": [src], "format": "mp4", "options": {"trim_start": 60.0}}));
+    assert!(late.error.unwrap().contains("after the end"));
+}
+
+#[test]
+fn gif_from_a_range_has_the_asked_width_and_length() {
+    let r = rig();
+    let src = r.clip("anim.mp4", 6);
+    let job = r.convert(json!({"sources": [src], "format": "gif", "options": {"trim_start": 1.0, "trim_end": 3.0, "gif_width": 200, "gif_fps": 10}}));
+    let (format, duration, _, streams) = r.probe(&job);
+    assert_eq!((format.as_str(), streams[0].as_str()), ("gif", "gif:200"));
+    assert!((duration - 2.0).abs() < 0.15, "{duration}");
+}
+
+#[test]
+fn a_dropped_folder_queues_its_media_files_only() {
+    let r = rig();
+    let folder = r.dir.path().join("in/nested");
+    std::fs::create_dir_all(&folder).unwrap();
+    for f in ["a.mp4", "notes.txt", "B.MKV"] {
+        std::fs::write(folder.join(f), b"x").unwrap();
+    }
+    r.engine.settings.write().unwrap().max_concurrent = 1;
+    let out = r.call("POST", "/convert", json!({"sources": [r.dir.path().join("in")], "format": "mp3"})).unwrap();
+    assert_eq!(out, json!({"queued": 2}));
+}
+
+/// Whichever way the machine goes, hardware on must still produce a good file.
+#[test]
+fn hardware_encoding_works_or_falls_back() {
+    let r = rig();
+    assert!(r.engine.settings.read().unwrap().hardware);
+    let src = r.clip("hw.mkv", 2);
+    let job = r.convert(json!({"sources": [src], "format": "mp4"}));
+    assert_eq!(r.probe(&job).3[0], "h264:640");
+    println!("hardware encoder on this machine: {:?}", r.engine.hardware());
 }

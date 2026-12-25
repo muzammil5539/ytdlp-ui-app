@@ -198,32 +198,58 @@ fn resolve(engine: &Arc<Engine>, url: &str) -> Value {
     json!({"type": "playlist", "title": info["title"].as_str().unwrap_or("Playlist"), "entries": entries})
 }
 
+/// A file is taken as given; a folder contributes the media files inside it.
+fn expand(path: PathBuf, depth: u8, out: &mut Vec<PathBuf>) {
+    if path.is_dir() {
+        let mut inside: Vec<PathBuf> = std::fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        inside.sort();
+        for p in inside {
+            if (p.is_dir() && depth < 5 && !p.is_symlink()) || convert::is_media(&p) {
+                expand(p, depth + 1, out);
+            }
+        }
+    } else {
+        out.push(path);
+    }
+}
+
 fn start_convert(engine: &Arc<Engine>, payload: &Value) -> Result<Value, String> {
     let format = text(payload, "format");
-    if !convert::AUDIO.contains(&format.as_str()) && !convert::VIDEO.contains(&format.as_str()) {
+    let options: convert::Options = match &payload["options"] {
+        Value::Null => Default::default(),
+        v => body(v)?,
+    };
+    let known = convert::AUDIO.contains(&format.as_str()) || convert::VIDEO.contains(&format.as_str()) || format == "gif";
+    if !known {
         return Err("That format is not supported.".into());
     }
+    options.check(&format)?;
     let height = payload["height"].as_i64().unwrap_or(0);
     if !convert::HEIGHTS.contains(&height) {
         return Err("That resolution is not supported.".into());
     }
     let sources: Vec<String> = body(&payload["sources"])?;
-    let paths: Vec<PathBuf> = sources.iter().map(|s| s.trim().trim_matches('"')).filter(|s| !s.is_empty()).map(PathBuf::from).collect();
-    if paths.is_empty() {
-        return Err("Add at least one file.".into());
-    }
-    let missing: Vec<String> = paths.iter().filter(|p| !p.is_file()).map(|p| p.display().to_string()).collect();
+    let given: Vec<PathBuf> = sources.iter().map(|s| s.trim().trim_matches('"')).filter(|s| !s.is_empty()).map(PathBuf::from).collect();
+    let missing: Vec<String> = given.iter().filter(|p| !p.exists()).map(|p| p.display().to_string()).collect();
     if !missing.is_empty() {
         return Err(format!("File not found: {}", missing.join(", ")));
     }
+    let mut paths = Vec::new();
+    for p in given {
+        expand(p, 0, &mut paths);
+    }
+    if paths.is_empty() {
+        return Err("Add at least one file.".into());
+    }
     let chosen = text(payload, "save_dir");
+    let stored = serde_json::to_string(&options).map_err(|e| e.to_string())?;
     for src in &paths {
         let src = std::path::absolute(src).map_err(|e| e.to_string())?;
         let dir = if chosen.trim().is_empty() { src.parent().map(PathBuf::from).unwrap_or_default() } else { engine.resolve_dir(&chosen) };
         engine.add_job(Job {
             url: src.to_string_lossy().into_owned(), kind: Some("convert".into()), status: "queued".into(),
             format: Some(format.clone()), quality: Some(height.to_string()), save_dir: Some(dir.to_string_lossy().into_owned()),
-            title: src.file_name().map(|n| n.to_string_lossy().into_owned()), ..Default::default()
+            title: src.file_name().map(|n| n.to_string_lossy().into_owned()), options: Some(stored.clone()), ..Default::default()
         });
     }
     engine.pump();

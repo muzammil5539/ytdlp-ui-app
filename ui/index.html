@@ -244,17 +244,26 @@ dialog form { display: flex; flex-direction: column; max-height: 84vh; }
       <p class="lede">Change a file’s format or lower its resolution with ffmpeg. Your original files are never changed or replaced.</p>
 
       <form class="card" id="cvForm">
-        <div class="field"><label for="cSources">Files to convert <span style="opacity:.6">(one path per line)</span></label>
+        <div class="field"><label for="cSources">Files or folders to convert <span style="opacity:.6">(one path per line, or drag them onto the window)</span></label>
           <textarea id="cSources" rows="3" required placeholder="/home/you/Videos/clip.webm"></textarea></div>
         <div class="row" style="margin-top:12px">
           <button class="btn" type="button" id="cBrowse">Choose files…</button>
           <div class="field" style="flex:0 0 180px"><label for="cFormat">Convert to</label>
             <select id="cFormat">
               <optgroup label="Video"><option value="mp4">MP4 (H.264)</option><option value="mkv">MKV (H.264)</option><option value="webm">WebM (VP9)</option></optgroup>
+              <optgroup label="Animation"><option value="gif">GIF</option></optgroup>
               <optgroup label="Audio only"><option value="mp3">MP3</option><option value="m4a">M4A (AAC)</option><option value="opus">Opus</option></optgroup>
             </select></div>
           <div class="field" id="cResField" style="flex:0 0 200px"><label for="cHeight">Resolution <span style="opacity:.6">(never upscaled)</span></label>
             <select id="cHeight"><option value="0">Keep original</option><option value="2160">2160p (4K)</option><option value="1440">1440p</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="360">360p</option></select></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <div class="field" style="flex:0 0 130px"><label for="cStart">Start <span style="opacity:.6">(optional)</span></label><input type="text" id="cStart" placeholder="0:00"></div>
+          <div class="field" style="flex:0 0 130px"><label for="cEnd">End <span style="opacity:.6">(optional)</span></label><input type="text" id="cEnd" placeholder="1:30"></div>
+          <label class="check" id="cFastWrap"><input type="checkbox" id="cFast"> Fast trim <span style="opacity:.6">(no re-encode, cuts on keyframes, keeps the format)</span></label>
+          <div class="field" id="cSizeField" style="flex:0 0 180px"><label for="cSize">Fit into (MB) <span style="opacity:.6">(optional)</span></label><input type="number" id="cSize" min="0.1" step="any"></div>
+          <div class="field" id="cGifW" style="flex:0 0 140px" hidden><label for="cWidth">GIF width</label><input type="number" id="cWidth" min="16" max="1920" value="480"></div>
+          <div class="field" id="cGifF" style="flex:0 0 140px" hidden><label for="cFps">Frames per second</label><input type="number" id="cFps" min="1" max="50" value="12"></div>
         </div>
         <div class="row" style="margin-top:12px">
           <div class="field grow"><label for="cDir">Save to <span style="opacity:.6">(optional)</span></label><input type="text" id="cDir" placeholder="Same folder as each source file"></div>
@@ -280,6 +289,7 @@ dialog form { display: flex; flex-direction: column; max-height: 84vh; }
           <label class="check"><input type="checkbox" id="stTray"> Closing the window keeps Reelhaul in the tray</label>
           <label class="check"><input type="checkbox" id="stNotify"> Notify when a job finishes or fails</label>
           <label class="check"><input type="checkbox" id="stAuto"> Start at login</label>
+          <label class="check"><input type="checkbox" id="stHw"> Use the graphics card to convert when it works</label>
           <button class="btn primary" type="submit">Save</button>
         </div>
       </form>
@@ -556,14 +566,35 @@ $('#schForm').addEventListener('submit', guard(async e => {
 
 /* ---------- convert ---------- */
 const AUDIO = ['mp3', 'm4a', 'opus'];
-$('#cFormat').onchange = () => $('#cResField').hidden = AUDIO.includes($('#cFormat').value);
+$('#cFormat').onchange = () => {
+  const f = $('#cFormat').value, gif = f === 'gif';
+  $('#cResField').hidden = gif || AUDIO.includes(f);
+  $('#cSizeField').hidden = $('#cFastWrap').hidden = gif;
+  $('#cGifW').hidden = $('#cGifF').hidden = !gif;
+};
+// "90", "1:30" and "0:01:30.5" all mean seconds
+function seconds(id) {
+  const t = $(id).value.trim();
+  if (!t) return null;
+  if (!/^(\d+:){0,2}\d+(\.\d+)?$/.test(t)) throw new Error('Write times as seconds, m:ss or h:mm:ss.');
+  return t.split(':').reduce((s, p) => s * 60 + +p, 0);
+}
+TAURI.event.listen('tauri://drag-drop', e => {
+  if (!e.payload.paths?.length) return;
+  const have = $('#cSources').value.trim();
+  $('#cSources').value = (have ? have + '\n' : '') + e.payload.paths.join('\n');
+  setView('convert');
+});
 $('#cBrowse').onclick = guard(() => browseInto($('#cSources'), 'files'));
 $('#cDirBrowse').onclick = guard(() => browseInto($('#cDir')));
 $('#cvForm').addEventListener('submit', guard(async e => {
   e.preventDefault();
   const format = $('#cFormat').value;
   const r = await api('/convert', 'POST', { sources: $('#cSources').value.split('\n').map(x => x.trim()).filter(Boolean), format,
-    height: AUDIO.includes(format) ? 0 : +$('#cHeight').value, save_dir: $('#cDir').value.trim() });
+    height: AUDIO.includes(format) || format === 'gif' ? 0 : +$('#cHeight').value, save_dir: $('#cDir').value.trim(),
+    options: { trim_start: seconds('#cStart'), trim_end: seconds('#cEnd'), fast: format !== 'gif' && $('#cFast').checked,
+      target_mb: format !== 'gif' && +$('#cSize').value || null,
+      ...(format === 'gif' ? { gif_width: +$('#cWidth').value, gif_fps: +$('#cFps').value } : {}) } });
   $('#cSources').value = ''; toast(`Converting ${r.queued} file${r.queued > 1 ? 's' : ''}`); setView('queue'); refresh();
 }));
 
@@ -571,7 +602,7 @@ $('#cvForm').addEventListener('submit', guard(async e => {
 async function loadSettings() {
   const [s, a] = await Promise.all([api('/settings'), api('/autostart')]);
   $('#stMax').value = s.max_concurrent; $('#stFrag').value = s.fragments; $('#stFree').value = s.min_free_gb; $('#stSubs').value = s.sub_langs;
-  $('#stTray').checked = s.close_to_tray; $('#stNotify').checked = s.notifications; $('#stAuto').checked = a.enabled;
+  $('#stTray').checked = s.close_to_tray; $('#stNotify').checked = s.notifications; $('#stHw').checked = s.hardware; $('#stAuto').checked = a.enabled;
   await loadConfig();
 }
 async function loadConfig() {
@@ -583,7 +614,7 @@ async function loadConfig() {
 $('#setForm').addEventListener('submit', guard(async e => {
   e.preventDefault();
   await api('/settings', 'POST', { max_concurrent: +$('#stMax').value, fragments: +$('#stFrag').value, min_free_gb: +$('#stFree').value,
-    sub_langs: $('#stSubs').value, close_to_tray: $('#stTray').checked, notifications: $('#stNotify').checked });
+    sub_langs: $('#stSubs').value, close_to_tray: $('#stTray').checked, notifications: $('#stNotify').checked, hardware: $('#stHw').checked });
   await api('/autostart', 'POST', { enabled: $('#stAuto').checked });
   await loadSettings(); toast('Settings saved');
 }));

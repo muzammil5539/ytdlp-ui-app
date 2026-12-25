@@ -12,7 +12,7 @@ const JOB_COLS: &[(&str, &str)] = &[
     ("url", "TEXT"), ("status", "TEXT"), ("progress", "TEXT"), ("format", "TEXT"), ("save_dir", "TEXT"),
     ("parent_id", "TEXT"), ("file_prefix", "TEXT"), ("quality", "TEXT"), ("title", "TEXT"), ("percent", "REAL"),
     ("speed", "REAL"), ("eta", "INTEGER"), ("error", "TEXT"), ("schedule_id", "TEXT"), ("created_at", "REAL"),
-    ("kind", "TEXT"), ("filepath", "TEXT"),
+    ("kind", "TEXT"), ("filepath", "TEXT"), ("options", "TEXT"),
 ];
 const SCHEDULE_COLS: &[(&str, &str)] = &[
     ("name", "TEXT"), ("url", "TEXT"), ("format", "TEXT"), ("quality", "TEXT"), ("save_dir", "TEXT"),
@@ -40,6 +40,8 @@ pub struct Job {
     pub created_at: Option<f64>,
     pub kind: Option<String>,
     pub filepath: Option<String>,
+    /// JSON of `convert::Options`
+    pub options: Option<String>,
 }
 
 impl Job {
@@ -63,6 +65,7 @@ impl Job {
             created_at: r.get("created_at")?,
             kind: r.get("kind")?,
             filepath: r.get("filepath")?,
+            options: r.get("options")?,
         })
     }
     pub fn is_convert(&self) -> bool {

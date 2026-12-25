@@ -12,11 +12,13 @@ pub struct Settings {
     pub fragments: u32,
     pub close_to_tray: bool,
     pub notifications: bool,
+    /// use a GPU encoder for MP4/MKV when one works
+    pub hardware: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { max_concurrent: 3, min_free_gb: 5.0, sub_langs: String::new(), fragments: 10, close_to_tray: true, notifications: true }
+        Settings { max_concurrent: 3, min_free_gb: 5.0, sub_langs: String::new(), fragments: 10, close_to_tray: true, notifications: true, hardware: true }
     }
 }
 
