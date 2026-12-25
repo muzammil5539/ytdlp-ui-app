@@ -14,6 +14,7 @@ use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
 
 /// Startup timing, printed when REELHAUL_TRACE is set.
 fn trace(what: &str) {
@@ -78,6 +79,9 @@ fn route(app: &AppHandle, engine: &Arc<Engine>, method: &str, path: &str, body: 
             .map_err(|e| format!("Could not open the folder: {e}"))?;
         return Ok(json!({"status": "ok"}));
     }
+    if path == "/app-update" {
+        return app_update(app, engine, method == "POST");
+    }
     if path == "/incoming" {
         return Ok(json!(std::mem::take(&mut *INCOMING.lock().unwrap())));
     }
@@ -107,6 +111,41 @@ fn look_at_clipboard(app: &AppHandle) {
     if !visible {
         let _ = app.notification().builder().title("Link copied").body("Open Reelhaul to download it.").show();
     }
+}
+
+/// Release builds carry the updater's public key; local builds have none and say so.
+fn updates_configured(app: &AppHandle) -> bool {
+    app.config().plugins.0.contains_key("updater")
+}
+
+fn app_update(app: &AppHandle, engine: &Arc<Engine>, install: bool) -> Result<Value, String> {
+    let current = app.package_info().version.to_string();
+    if !updates_configured(app) {
+        return Ok(json!({"current": current, "configured": false}));
+    }
+    tauri::async_runtime::block_on(async {
+        let failed = |e: tauri_plugin_updater::Error| format!("Could not update: {e}");
+        let Some(update) = app.updater().map_err(failed)?.check().await.map_err(failed)? else {
+            return Ok(json!({"current": current, "configured": true}));
+        };
+        if !install {
+            return Ok(json!({"current": current, "configured": true, "version": update.version}));
+        }
+        let busy = "Wait for running jobs to finish, or pause them, before updating.";
+        if !engine.is_idle() {
+            return Err(busy.into());
+        }
+        let package = update.download(|_, _| {}, || {}).await.map_err(failed)?;
+        // a running tool would hold its file open, which stops the Windows installer
+        if !engine.is_idle() {
+            return Err(busy.into());
+        }
+        engine.shutdown();
+        if let Err(e) = update.install(package) {
+            eprintln!("update failed: {e}");
+        }
+        app.restart()
+    })
 }
 
 fn show(app: &AppHandle) {
@@ -185,6 +224,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![api])
         .setup(|app| {
             trace("setup-start");
+            if updates_configured(app.handle()) {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
             let engine = build_engine(app.handle())?;
             app.manage(engine.clone());
             engine.start();

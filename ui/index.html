@@ -318,6 +318,11 @@ dialog form { display: flex; flex-direction: column; max-height: 84vh; }
           <button class="btn" type="button" id="impBrowse">Browse…</button><button class="btn primary" type="submit">Import</button></div>
       </form>
       <div class="card">
+        <h2>Reelhaul</h2>
+        <p class="lede" id="appInfo" style="margin:0 0 12px"></p>
+        <div class="row"><button class="btn" type="button" id="appCheck">Check for updates</button><button class="btn primary" type="button" id="appInstall" hidden>Install and restart</button></div>
+      </div>
+      <div class="card">
         <h2>Downloader engine</h2>
         <p class="lede" id="engineInfo" style="margin:0 0 12px"></p>
         <div class="row"><button class="btn" type="button" id="engUpdate">Update</button><button class="btn" type="button" id="engBack">Use previous version</button></div>
@@ -641,6 +646,17 @@ $('#engUpdate').onclick = guard(async () => {
   try { toast((await api('/engine/update', 'POST')).message); } finally { $('#engUpdate').disabled = false; await loadConfig(); }
 });
 $('#engBack').onclick = guard(async () => { await api('/engine/rollback', 'POST'); await loadConfig(); toast('Previous version restored'); });
+
+const appState = r => !r.configured ? `Version ${r.current}. This build does not update itself.` : r.version ? `Version ${r.current}. Version ${r.version} is available.` : `Version ${r.current}. You are up to date.`;
+$('#appCheck').onclick = guard(async () => {
+  $('#appInfo').textContent = 'Checking…';
+  const r = await api('/app-update');
+  $('#appInfo').textContent = appState(r); $('#appInstall').hidden = !r.version;
+});
+$('#appInstall').onclick = guard(async () => {
+  $('#appInstall').disabled = true; $('#appInfo').textContent = 'Downloading the update…';
+  try { await api('/app-update', 'POST'); } finally { $('#appInstall').disabled = false; }
+});
 
 $('#impBrowse').onclick = guard(async () => { const r = await api('/browse?mode=dir'); if (r.path) $('#impDir').value = r.path; });
 $('#impForm').addEventListener('submit', guard(async e => {

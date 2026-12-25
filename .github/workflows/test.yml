@@ -1,0 +1,33 @@
+name: test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - run: rustup update stable && rustup default stable && rustup component add clippy
+      # the app will not compile without its bundled files, and the converter tests run this ffmpeg
+      - uses: actions/cache@v6
+        id: tools
+        with:
+          path: src-tauri/binaries
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaries.sh') }}
+      - if: steps.tools.outputs.cache-hit != 'true'
+        shell: bash
+        run: scripts/fetch-binaries.sh
+      - run: cargo test --workspace --locked
+        working-directory: src-tauri
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: src-tauri

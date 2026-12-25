@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "targets": [
+      "nsis"
+    ],
+    "resources": {
+      "binaries/yt-dlp.exe": "bin/yt-dlp.exe",
+      "binaries/deno.exe": "bin/deno.exe",
+      "binaries/ffmpeg.exe": "bin/ffmpeg.exe",
+      "binaries/ffprobe.exe": "bin/ffprobe.exe",
+      "binaries/ffmpeg-LICENSE.txt": "bin/ffmpeg-LICENSE.txt"
+    }
+  }
+}
