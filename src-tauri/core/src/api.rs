@@ -149,6 +149,11 @@ pub fn handle(engine: &Arc<Engine>, method: &str, path: &str, payload: Value) ->
             engine.changed();
             Ok(ok)
         }
+        ("POST", ["import"]) => {
+            let done = crate::migrate::import(engine, std::path::Path::new(text(&payload, "path").trim()))?;
+            engine.changed();
+            Ok(json!(done))
+        }
         ("GET", ["settings"]) => Ok(json!(*engine.settings.read().unwrap())),
         ("POST", ["settings"]) => {
             let s: Settings = body::<Settings>(&payload)?.clamped();

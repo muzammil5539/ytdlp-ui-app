@@ -164,6 +164,22 @@ impl Db {
         self.exec(&sql, rusqlite::params_from_iter(fields.iter().map(|f| &f.1).chain([&id]))) > 0
     }
 
+    /// Copies rows from another database, skipping ids already here. All or nothing.
+    pub fn merge_from(&self, other: &Path, job_cols: &str, schedule_cols: &str) -> rusqlite::Result<(usize, usize)> {
+        let c = self.0.lock().unwrap();
+        c.execute("ATTACH DATABASE ?1 AS old", [other.to_string_lossy()])?;
+        let copy = || -> rusqlite::Result<(usize, usize)> {
+            let tx = c.unchecked_transaction()?;
+            let schedules = tx.execute(&format!("INSERT OR IGNORE INTO schedules ({schedule_cols}) SELECT {schedule_cols} FROM old.schedules"), [])?;
+            let jobs = tx.execute(&format!("INSERT OR IGNORE INTO jobs ({job_cols}) SELECT {job_cols} FROM old.jobs"), [])?;
+            tx.commit()?;
+            Ok((jobs, schedules))
+        };
+        let result = copy();
+        c.execute("DETACH DATABASE old", [])?;
+        result
+    }
+
     pub fn jobs(&self, tail: &str, args: impl rusqlite::Params) -> Vec<Job> {
         self.query(&format!("SELECT * FROM jobs {tail}"), args, Job::from_row)
     }

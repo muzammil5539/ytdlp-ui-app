@@ -27,11 +27,22 @@ fn on_path(name: &str) -> std::path::PathBuf {
 }
 
 fn rig() -> Rig {
+    build(tempfile::tempdir().unwrap(), env!("CARGO_BIN_EXE_fake_ytdlp").into())
+}
+
+/// For tests that write to the engine file.
+fn rig_with_copied_engine() -> Rig {
     let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join(if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" });
+    std::fs::copy(env!("CARGO_BIN_EXE_fake_ytdlp"), &copy).unwrap();
+    build(dir, copy)
+}
+
+fn build(dir: tempfile::TempDir, ytdlp: std::path::PathBuf) -> Rig {
     let finished = Arc::new(Mutex::new(Vec::new()));
     let log = finished.clone();
     let tools = Tools {
-        ytdlp: env!("CARGO_BIN_EXE_fake_ytdlp").into(),
+        ytdlp,
         ffmpeg: on_path("ffmpeg"),
         ffprobe: on_path("ffprobe"),
         deno: "deno".into(),
@@ -97,6 +108,41 @@ fn a_download_completes_with_its_file_title_and_a_notification() {
     assert_eq!(job.title.as_deref(), Some("Fake video"));
     assert!(job.filepath.unwrap().ends_with("fake.mp4"));
     r.wait("notification", || r.finished.lock().unwrap().len() == 1);
+}
+
+#[test]
+fn a_download_that_produces_nothing_is_not_done() {
+    let r = rig();
+    let id = r.download("https://fake/nothing");
+    assert!(r.wait_status(&id, "error").error.unwrap().contains("No video was found"));
+}
+
+/// The fake reports 2026.01.01; "updating" it changes nothing, so the saved copy must survive.
+#[test]
+fn an_update_that_changes_nothing_keeps_the_previous_engine() {
+    let r = rig_with_copied_engine();
+    let previous = r.engine.config.tools.ytdlp.with_extension("previous");
+    std::fs::write(&previous, b"older engine").unwrap();
+    r.engine.update_engine().unwrap();
+    assert_eq!(std::fs::read(&previous).unwrap(), b"older engine");
+}
+
+#[test]
+fn rollback_waits_for_running_jobs() {
+    let r = rig_with_copied_engine();
+    std::fs::write(r.engine.config.tools.ytdlp.with_extension("previous"), b"older engine").unwrap();
+    let id = r.download("https://fake/slow");
+    r.wait("job to run", || r.job(&id).status == "downloading");
+    assert!(r.engine.rollback_engine().unwrap_err().contains("running jobs"));
+}
+
+#[test]
+fn leftovers_in_the_temp_folder_are_cleared_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("home/tmp/_MEI123");
+    std::fs::create_dir_all(&left).unwrap();
+    let r = build(dir, env!("CARGO_BIN_EXE_fake_ytdlp").into());
+    assert!(!left.exists() && r.engine.config.home.join("tmp").is_dir());
 }
 
 #[test]

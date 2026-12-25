@@ -8,6 +8,10 @@ fn main() {
         println!("2026.01.01");
         return;
     }
+    if args.iter().any(|a| a == "-U") {
+        println!("yt-dlp is up to date");
+        return;
+    }
     let url = args.last().cloned().unwrap_or_default();
     let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
     if args.iter().any(|a| a == "-J") {

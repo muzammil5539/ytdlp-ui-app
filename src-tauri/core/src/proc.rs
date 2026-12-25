@@ -17,9 +17,12 @@ impl Stopper {
     }
 }
 
-pub fn spawn(supervisor: &[OsString], program: &std::path::Path, args: &[OsString]) -> io::Result<(Child, Stopper)> {
+/// `tmp` becomes the child's temp folder. The one-file yt-dlp build unpacks itself there and can
+/// leave that behind when stopped, so it has to be somewhere the app is free to empty.
+pub fn spawn(supervisor: &[OsString], program: &std::path::Path, args: &[OsString], tmp: &std::path::Path) -> io::Result<(Child, Stopper)> {
     let mut cmd = Command::new(&supervisor[0]);
     cmd.args(&supervisor[1..]).arg(program).args(args);
+    cmd.env("TMPDIR", tmp).env("TEMP", tmp).env("TMP", tmp);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     no_window(&mut cmd);
     let mut child = cmd.spawn()?;

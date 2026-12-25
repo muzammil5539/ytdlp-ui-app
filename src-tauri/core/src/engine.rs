@@ -55,6 +55,9 @@ struct Exit {
 impl Engine {
     pub fn new(config: Config, emit: impl Fn(Event) + Send + Sync + 'static) -> Result<Arc<Self>, String> {
         std::fs::create_dir_all(config.home.join("archives")).map_err(|e| e.to_string())?;
+        // whatever a stopped yt-dlp left behind last time; only one instance ever runs
+        let _ = std::fs::remove_dir_all(config.home.join("tmp"));
+        std::fs::create_dir_all(config.home.join("tmp")).map_err(|e| e.to_string())?;
         let db = Db::open(&config.home.join("jobs.db")).map_err(|e| e.to_string())?;
         let settings = RwLock::new(Settings::load(&config.home.join("settings.json")));
         Ok(Arc::new(Engine { db, config, settings, running: Default::default(), closing: false.into(), version: Default::default(), emit: Box::new(emit) }))
@@ -134,7 +137,7 @@ impl Engine {
     /// Runs a child to completion, handing each stdout line to `on_line`.
     /// Returns None if the job was stopped, in which case the caller writes nothing.
     fn run(&self, id: &str, program: &Path, args: &[OsString], mut on_line: impl FnMut(&str)) -> Option<Exit> {
-        let (mut child, stopper) = match proc::spawn(&self.config.supervisor, program, args) {
+        let (mut child, stopper) = match proc::spawn(&self.config.supervisor, program, args, &self.tmp_dir()) {
             Ok(x) => x,
             Err(e) => return Some(Exit { ok: false, files: vec![], error: Some(format!("Could not start: {e}")) }),
         };
@@ -275,8 +278,10 @@ impl Engine {
                 return self.complete(job, exit.files.last().map(String::as_str));
             }
         }
-        if exit.ok {
+        if exit.ok && got > 0 {
             self.complete(job, exit.files.last().map(String::as_str))
+        } else if exit.ok {
+            self.fail(job, "No video was found at that link.")
         } else {
             self.fail(job, &error())
         }
@@ -345,6 +350,10 @@ impl Engine {
     }
 
     // ------------------------------------------------------------ paths
+
+    fn tmp_dir(&self) -> PathBuf {
+        self.config.home.join("tmp")
+    }
 
     pub fn archive(&self, schedule_id: &str) -> PathBuf {
         // ids are ours, but an imported row is not trusted to be a safe file name
@@ -468,7 +477,7 @@ impl Engine {
     // ------------------------------------------------------------ yt-dlp itself
 
     fn ytdlp_output(&self, args: &[OsString]) -> Result<String, String> {
-        let (child, _keep_alive) = proc::spawn(&self.config.supervisor, &self.config.tools.ytdlp, args).map_err(|e| e.to_string())?;
+        let (child, _keep_alive) = proc::spawn(&self.config.supervisor, &self.config.tools.ytdlp, args, &self.tmp_dir()).map_err(|e| e.to_string())?;
         let mut child = child;
         let mut stderr = child.stderr.take().unwrap();
         let errors = std::thread::spawn(move || {
@@ -514,17 +523,30 @@ impl Engine {
         if !self.is_idle() {
             return Err("Wait for running jobs to finish, or pause them, before updating.".into());
         }
-        std::fs::copy(&self.config.tools.ytdlp, self.previous_engine()).map_err(|e| e.to_string())?;
+        // keep the old copy aside; it only replaces `.previous` if the version really changed
+        let before = self.engine_version();
+        let spare = self.config.tools.ytdlp.with_extension("spare");
+        std::fs::copy(&self.config.tools.ytdlp, &spare).map_err(|e| e.to_string())?;
         let out = self.ytdlp_output(&["--ignore-config".into(), "-U".into()]);
         *self.version.lock().unwrap() = None;
-        if self.engine_version().is_none() {
-            self.rollback_engine()?;
-            return Err("The update did not run, so the previous version was restored.".into());
+        match self.engine_version() {
+            None => {
+                std::fs::rename(&spare, &self.config.tools.ytdlp).map_err(|e| e.to_string())?;
+                *self.version.lock().unwrap() = None;
+                return Err("The update did not run, so the previous version was restored.".into());
+            }
+            after if after != before => std::fs::rename(&spare, self.previous_engine()).map_err(|e| e.to_string())?,
+            _ => {
+                let _ = std::fs::remove_file(&spare);
+            }
         }
         out.map(|o| o.lines().last().unwrap_or("Updated").to_owned())
     }
 
     pub fn rollback_engine(&self) -> Result<(), String> {
+        if !self.is_idle() {
+            return Err("Wait for running jobs to finish, or pause them, before changing versions.".into());
+        }
         std::fs::copy(self.previous_engine(), &self.config.tools.ytdlp).map_err(|_| "There is no previous version to go back to.".to_owned())?;
         *self.version.lock().unwrap() = None;
         Ok(())

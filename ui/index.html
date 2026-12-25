@@ -283,6 +283,12 @@ dialog form { display: flex; flex-direction: column; max-height: 84vh; }
           <button class="btn primary" type="submit">Save</button>
         </div>
       </form>
+      <form class="card" id="impForm">
+        <h2>Import from the old app</h2>
+        <p class="lede" style="margin:0 0 12px">Copies the history, schedules and download records. Close the old app first. Its files are not changed, and importing twice adds nothing. Unfinished downloads arrive paused.</p>
+        <div class="row"><div class="field grow"><label for="impDir">Old app folder (the one with jobs.db)</label><input type="text" id="impDir" required></div>
+          <button class="btn" type="button" id="impBrowse">Browse…</button><button class="btn primary" type="submit">Import</button></div>
+      </form>
       <div class="card">
         <h2>Downloader engine</h2>
         <p class="lede" id="engineInfo" style="margin:0 0 12px"></p>
@@ -402,7 +408,7 @@ function renderQueue() {
       if (open) html += vis.map(c => jobRow(c, true)).join('');
     } else if (!j.parent_id && matches(j)) html += jobRow(j, false);
   }
-  $('#jobs').innerHTML = html || `<div class="empty"><b>${jobs.length ? 'Nothing matches this filter' : 'No downloads yet'}</b>${jobs.length ? 'Pick another filter above.' : 'Paste a link above to start one.'}</div>`;
+  $('#jobs').innerHTML = html || `<div class="empty"><b>${jobs.length ? 'Nothing matches this filter' : 'No downloads yet'}</b>${jobs.length ? 'Pick another filter above.' : 'Paste a link above to start one.<br><button class="link" data-goto="settings">Coming from the old app? Import your history.</button>'}</div>`;
 }
 
 /* ---------- schedules ---------- */
@@ -513,6 +519,7 @@ $('#clear').onclick = guard(async () => { await api('/clear_finished', 'POST'); 
 document.querySelectorAll('input[name=fmt]').forEach(r => r.onchange = () => $('#qField').hidden = radio('fmt') === 'audio');
 
 document.addEventListener('click', guard(async e => {
+  if (e.target.closest('[data-goto]')) return setView(e.target.closest('[data-goto]').dataset.goto);
   const f = e.target.closest('[data-filter]'); if (f) { filter = f.dataset.filter; store.set('filter', filter); return renderQueue(); }
   const t = e.target.closest('[data-toggle]'); if (t) { const id = t.dataset.toggle; expanded.has(id) ? expanded.delete(id) : expanded.add(id); return renderQueue(); }
   const b = e.target.closest('[data-act]'); if (b) {
@@ -586,11 +593,19 @@ $('#engUpdate').onclick = guard(async () => {
 });
 $('#engBack').onclick = guard(async () => { await api('/engine/rollback', 'POST'); await loadConfig(); toast('Previous version restored'); });
 
+$('#impBrowse').onclick = guard(async () => { const r = await api('/browse?mode=dir'); if (r.path) $('#impDir').value = r.path; });
+$('#impForm').addEventListener('submit', guard(async e => {
+  e.preventDefault();
+  const r = await api('/import', 'POST', { path: $('#impDir').value });
+  toast(`Imported ${r.jobs} jobs and ${r.schedules} schedules`); refresh();
+}));
+
 /* ---------- boot ---------- */
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => setView(b.dataset.view));
 $('#saveDir').value = store.get('saveDir', '');
 (async () => {
-  try { await loadConfig(); if (cfg.ytdlp_stale) toast('The downloader engine is old. Update it in Settings.', true); } catch {}
+  // not awaited: asking yt-dlp its version takes a second, and the queue need not wait for it
+  loadConfig().then(() => { if (cfg.ytdlp_stale) toast('The downloader engine is old. Update it in Settings.', true); }).catch(() => {});
   TAURI.event.listen('changed', soon);
   const d = new Date(Date.now() + 3600000); d.setMinutes(0); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   $('#sOnce').value = d.toISOString().slice(0, 16);

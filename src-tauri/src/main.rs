@@ -13,11 +13,22 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
+/// Startup timing, printed when REELHAUL_TRACE is set.
+fn trace(what: &str) {
+    if std::env::var_os("REELHAUL_TRACE").is_some() {
+        eprintln!("trace {what} {:.3}", reelhaul_core::engine::now());
+    }
+}
+
 type Queue<'a> = State<'a, Arc<Engine>>;
 
 /// The one command the UI calls. Desktop-only routes are handled here, the rest in core.
 #[tauri::command]
 async fn api(app: AppHandle, engine: Queue<'_>, method: String, path: String, body: Option<Value>) -> Result<Value, String> {
+    static FIRST_JOBS: std::sync::Once = std::sync::Once::new();
+    if path == "/jobs" {
+        FIRST_JOBS.call_once(|| trace("first-jobs-call"));
+    }
     let engine = engine.inner().clone();
     let body = body.unwrap_or(Value::Null);
     // commands can block on yt-dlp or a native dialog, so keep them off the async workers
@@ -124,6 +135,7 @@ fn main() {
         std::process::exit(reelhaul_core::proc::supervise(args));
     }
 
+    trace("main");
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_dialog::init())
@@ -132,6 +144,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .invoke_handler(tauri::generate_handler![api])
         .setup(|app| {
+            trace("setup-start");
             let engine = build_engine(app.handle())?;
             app.manage(engine.clone());
             engine.start();
@@ -148,6 +161,7 @@ fn main() {
                     _ => {}
                 })
                 .build(app)?;
+            trace("setup-end");
             Ok(())
         })
         .on_window_event(|window, event| {

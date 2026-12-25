@@ -21,3 +21,6 @@ server.log
 src-tauri/target/
 src-tauri/binaries/
 src-tauri/gen/
+
+# the import test fixture is data, not app data
+!src-tauri/core/tests/fixtures/**
