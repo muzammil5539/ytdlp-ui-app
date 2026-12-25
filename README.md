@@ -123,7 +123,8 @@ Releasing is described in [docs/RELEASING.md](docs/RELEASING.md).
 Reelhaul is [MIT](LICENSE). The bundled tools have their own licences, listed in
 [licenses/THIRD_PARTY.md](licenses/THIRD_PARTY.md).
 
-The videos in the recordings are Blender open movies, licensed
-[CC BY](https://creativecommons.org/licenses/by/3.0/):
-[Big Buck Bunny](https://peach.blender.org/about/) © Blender Foundation, and titles and
-thumbnails of other [Blender Studio films](https://studio.blender.org/films/) © Blender Studio.
+The recordings show [Blender open movies](https://studio.blender.org/films/), © Blender
+Foundation / Blender Studio. *Big Buck Bunny* and *Caminandes 3* are marked
+[Creative Commons Attribution](https://creativecommons.org/licenses/by/3.0/) on their YouTube
+pages. The other films appear by title and thumbnail; Blender Studio describes its work as
+shared under an open and free licence.
