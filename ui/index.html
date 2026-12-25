@@ -684,10 +684,11 @@ function offer(url, title) {
   if (!offers.some(o => o.url === url)) offers.push({ url, title });
   showOffer(); setView('queue');
 }
-const takeIncoming = guard(async () => (await api('/incoming')).forEach(url => offer(url, 'Link from your browser. Download it?')));
+const takeIncoming = guard(async () => (await api('/incoming')).forEach(url => url
+  ? offer(url, 'Link from your browser. Download it?')
+  : toast('A link from the browser was refused: it is not a web link.', true)));
 TAURI.event.listen('clipboard-link', e => offer(e.payload, 'Link copied'));
 TAURI.event.listen('incoming', takeIncoming);
-TAURI.event.listen('incoming-refused', () => toast('A link from the browser was refused: it is not a web link.', true));
 $('#offerNo').onclick = () => { offers.shift(); showOffer(); };
 $('#offerGo').onclick = () => { $('#url').value = offers.shift().url; showOffer(); $('#dlForm').requestSubmit(); };
 takeIncoming();

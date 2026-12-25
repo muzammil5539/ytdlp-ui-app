@@ -23,20 +23,15 @@ fn trace(what: &str) {
 }
 
 /// Links from the browser, held until the window asks: one may have started the app.
-static INCOMING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// `None` stands for a link that was refused.
+static INCOMING: std::sync::Mutex<Vec<Option<String>>> = std::sync::Mutex::new(Vec::new());
 
 fn receive(app: &AppHandle, links: &[tauri::Url]) {
     for link in links {
-        match reelhaul_core::link::incoming(link.as_str()) {
-            Some(url) => {
-                let mut waiting = INCOMING.lock().unwrap();
-                if !waiting.contains(&url) && waiting.len() < 20 {
-                    waiting.push(url);
-                }
-            }
-            None => {
-                let _ = app.emit("incoming-refused", ());
-            }
+        let url = reelhaul_core::link::incoming(link.as_str());
+        let mut waiting = INCOMING.lock().unwrap();
+        if !waiting.contains(&url) && waiting.len() < 20 {
+            waiting.push(url);
         }
     }
     let _ = app.emit("incoming", ());
