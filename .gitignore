@@ -27,4 +27,4 @@ src-tauri/gen/
 src-tauri/updater.conf.json
 
 # Keys
-reelhaul*
+/reelhaul.key*
