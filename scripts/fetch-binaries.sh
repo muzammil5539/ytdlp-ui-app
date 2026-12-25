@@ -30,8 +30,10 @@ case "$(uname -s)" in
     get $yt/yt-dlp.exe 4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6
     get $deno/deno-x86_64-pc-windows-msvc.zip a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d
     get $ff/ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-8.1.zip 69f58130894c67902d03a475cc3faec8ed621118f803b32a954d430035762264
-    unzip -q deno-*.zip
-    unzip -q ffmpeg-*.zip
+    # Git Bash has no dependable unzip; Windows' own tar reads zip files
+    wtar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+    "$wtar" -xf deno-*.zip
+    "$wtar" -xf ffmpeg-*.zip
     x=.exe
     ;;
   *) echo "Only Linux and Windows are supported." >&2; exit 1 ;;
