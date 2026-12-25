@@ -38,6 +38,13 @@ pub fn no_window(_cmd: &mut Command) {
     }
 }
 
+static SIGNALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn on_signal(_: libc::c_int) {
+    SIGNALLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Entry point of the supervisor process. `args` is the program followed by its arguments.
 pub fn supervise(mut args: impl Iterator<Item = OsString>) -> i32 {
     let Some(program) = args.next() else { return 2 };
@@ -51,6 +58,12 @@ pub fn supervise(mut args: impl Iterator<Item = OsString>) -> i32 {
     }
     #[cfg(windows)]
     let _job = windows_job(); // children inherit it; it kills them when we exit
+    // Ctrl+C or a closing terminal signals us along with the app, and the child's separate group
+    // would not hear it. A handler, not SIG_IGN, which the child would inherit across exec.
+    #[cfg(unix)]
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        unsafe { libc::signal(signal, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -70,7 +83,7 @@ pub fn supervise(mut args: impl Iterator<Item = OsString>) -> i32 {
         if let Ok(Some(status)) = child.try_wait() {
             return status.code().unwrap_or(1);
         }
-        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) || SIGNALLED.load(std::sync::atomic::Ordering::SeqCst) {
             kill_tree(pid, &mut child);
             return 130;
         }

@@ -519,3 +519,33 @@ fn searching_uses_the_imported_cookies_and_leaves_no_copy() {
     assert_eq!(title(&r), "anonymous");
     assert!(!r.engine.config.home.join("cookies.txt").exists());
 }
+
+/// Ctrl+C or closing the terminal signals the app and its supervisors together. The downloader
+/// is in a group of its own, so only the supervisor can still stop it.
+#[cfg(unix)]
+#[test]
+fn a_signalled_supervisor_takes_its_tree_with_it() {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    for signal in ["-INT", "-TERM", "-HUP"] {
+        let mut sup = Command::new(env!("CARGO_BIN_EXE_supervisor"))
+            .args(["sh", "-c", "sleep 30 & echo $!; wait"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(sup.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        let grandchild: u32 = line.trim().parse().unwrap();
+        // `wait` would close stdin first, which stops the tree for the other reason
+        let held = sup.stdin.take();
+        assert!(Command::new("kill").args([signal, &sup.id().to_string()]).status().unwrap().success());
+        sup.wait().unwrap();
+        drop(held);
+        let survived = alive(grandchild);
+        if survived {
+            let _ = Command::new("kill").arg(grandchild.to_string()).status();
+        }
+        assert!(!survived, "{signal} left a process behind");
+    }
+}
