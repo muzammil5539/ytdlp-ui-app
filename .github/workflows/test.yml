@@ -1,0 +1,87 @@
+name: test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - run: rustup update stable && rustup default stable && rustup component add clippy
+      # the app will not compile without its bundled files, and the converter tests run this ffmpeg
+      - uses: actions/cache@v6
+        id: tools
+        with:
+          path: src-tauri/binaries
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaries.sh') }}
+      - if: steps.tools.outputs.cache-hit != 'true'
+        shell: bash
+        run: scripts/fetch-binaries.sh
+      - run: cargo test --workspace --locked
+        working-directory: src-tauri
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: src-tauri
+
+  # builds the installers without any signing key, installs each on a clean machine and starts it
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - run: rustup update stable && rustup default stable
+      - uses: actions/cache@v6
+        id: tools
+        with:
+          path: src-tauri/binaries
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaries.sh') }}
+      - if: steps.tools.outputs.cache-hit != 'true'
+        shell: bash
+        run: scripts/fetch-binaries.sh
+      - run: npx --yes @tauri-apps/cli@2 build
+        working-directory: src-tauri
+        env:
+          NO_STRIP: "true"
+      - name: The .deb installs and starts on a clean Ubuntu 22.04
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD/src-tauri/target/release/bundle/deb:/deb:ro" ubuntu:22.04 bash -euc '
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /deb/*.deb xvfb xauth dbus >/dev/null
+            status=0
+            timeout 40 xvfb-run -a dbus-run-session reelhaul || status=$?
+            [ $status = 124 ] || { echo "the app exited with $status"; exit 1; }
+            ls /root/.local/share/io.github.muzammil5539.reelhaul/jobs.db
+            for tool in yt-dlp deno; do /usr/lib/Reelhaul/bin/$tool --version; done
+            for tool in ffmpeg ffprobe; do /usr/lib/Reelhaul/bin/$tool -version | head -1; done'
+      - name: The Windows installer installs and the app starts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $dir = "$env:LOCALAPPDATA\Reelhaul"
+          & "$dir\bin\yt-dlp.exe" --version; if ($LASTEXITCODE) { throw 'yt-dlp' }
+          & "$dir\bin\deno.exe" --version; if ($LASTEXITCODE) { throw 'deno' }
+          & "$dir\bin\ffmpeg.exe" -version | Select-Object -First 1; if ($LASTEXITCODE) { throw 'ffmpeg' }
+          & "$dir\bin\ffprobe.exe" -version | Select-Object -First 1; if ($LASTEXITCODE) { throw 'ffprobe' }
+          $app = Start-Process "$dir\reelhaul.exe" -PassThru
+          Start-Sleep 40
+          if ($app.HasExited) { throw "the app exited with $($app.ExitCode)" }
+          Get-Item "$env:APPDATA\io.github.muzammil5539.reelhaul\jobs.db"
+          Stop-Process $app

@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "targets": [
+      "appimage",
+      "deb"
+    ],
+    "resources": {
+      "binaries/yt-dlp": "bin/yt-dlp",
+      "binaries/deno": "bin/deno",
+      "binaries/ffmpeg": "bin/ffmpeg",
+      "binaries/ffprobe": "bin/ffprobe",
+      "binaries/ffmpeg-LICENSE.txt": "bin/ffmpeg-LICENSE.txt"
+    }
+  }
+}

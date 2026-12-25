@@ -1,102 +1,130 @@
-# Antigravity Downloader
+# Reelhaul
 
-A local yt-dlp web app with a persistent download queue, a built-in **scheduler** and an
-ffmpeg **converter**. Runs on your own machine; there is no login and it listens on
-localhost.
+A desktop app for Windows and Linux that downloads video and audio with
+[yt-dlp](https://github.com/yt-dlp/yt-dlp), checks channels and playlists on a schedule, and
+converts files with ffmpeg. yt-dlp, ffmpeg, ffprobe and Deno come with it, so there is nothing
+else to install.
+
+![Pasting a link and watching it download](docs/media/download.gif)
+
+## Install
+
+> **No release is published yet.** Until the first one is, the
+> [releases page](https://github.com/muzammil5539/ytdlp-ui-app/releases) is empty;
+> [build from source](#build-from-source) instead.
+
+Download from the [releases page](https://github.com/muzammil5539/ytdlp-ui-app/releases).
+
+**Windows** — run `Reelhaul_<version>_x64-setup.exe`. The installer is not code-signed, so
+SmartScreen shows *Windows protected your PC*. Click **More info**, then **Run anyway**. Only do
+this for a file you got from the releases page.
+
+**Linux, AppImage** (updates itself):
+
+```bash
+chmod +x Reelhaul_*_amd64.AppImage
+./Reelhaul_*_amd64.AppImage
+```
+
+**Linux, Debian or Ubuntu** (22.04 or newer):
+
+```bash
+sudo apt install ./Reelhaul_*_amd64.deb
+```
+
+To check a download, put `SHA256SUMS.txt` from the same release next to it and run
+`sha256sum --ignore-missing -c SHA256SUMS.txt`.
 
 ## Features
 
-- **Queue** — paste a video or playlist link; pick Video/Audio, quality and folder.
-  Playlists open a picker and become one collapsible group.
-- **Pause / resume / cancel / retry**, per video or per playlist. Downloads run as
-  in-process yt-dlp threads, so they stop the moment you ask.
-- **Survives restarts** — every job lives in SQLite. Anything mid-flight when the app
-  stops goes back in the queue on start, and yt-dlp continues from the partial file.
-- **Schedules** — check a channel or playlist **daily at a time**, **every N minutes or
-  hours**, or **once**. Each schedule keeps its own yt-dlp archive, so only *new* videos
-  are fetched and runs with nothing new leave no clutter. Runs missed while the app was off
-  fire once on startup. A "Next 24 hours" timetable shows what will fire when.
-- **Convert** — change a local file's format (MP4, MKV, WebM, MP3, M4A, Opus) and/or lower
-  its resolution (never upscaled) with ffmpeg. Runs in the same queue with progress and
-  ETA, cancels instantly, and never touches the original.
-- **Runs as a service** — see [docs/RUN_AS_A_SERVICE.md](docs/RUN_AS_A_SERVICE.md).
+- **Queue** — videos, audio only, or whole playlists, with pause, resume, cancel and retry.
+  Jobs survive a restart.
+- **[Many sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)** — whatever
+  yt-dlp supports.
+- **YouTube search** — search and download without opening a browser.
+- **Schedules** — daily, every N minutes or hours, or once. Only new videos are fetched.
+- **Convert** — MP4, MKV, WebM, GIF, MP3, M4A and Opus; lower the resolution, trim, or fit a
+  file into a size. Originals are never changed.
+- **Site logins** — use your browser's cookies or a `cookies.txt` for videos your account may
+  watch. Copy-protected (DRM) streams cannot be downloaded.
+- **Desktop** — tray, notifications, start at login, and an optional offer to download links
+  you copy.
+- **[Browser extension](extension/README.md)** — *Send to Reelhaul* from the right-click menu.
 
-## Requirements
+### Playlists
 
-- Python 3.12+ and [uv](https://docs.astral.sh/uv/)
-- **ffmpeg** on `PATH` — merges video and audio, extracts audio, embeds subtitles, and runs
-  every conversion
-- **A JavaScript runtime** — `deno`, `node` or `bun`. YouTube extraction needs one, and
-  yt-dlp enables only `deno` by default. The app uses whichever it finds.
+![Picking two videos from a playlist](docs/media/playlist.gif)
 
-## Run
+### Search
 
-```bash
-uv sync
-uv run python main.py        # http://127.0.0.1:8000/
-```
+![Searching YouTube](docs/media/search.gif)
 
-## Keeping yt-dlp current
+### Schedules
 
-**Do this first whenever downloads start failing**, especially with `HTTP Error 403:
-Forbidden`:
+![Adding a daily schedule](docs/media/schedule.gif)
 
-```bash
-uv sync --upgrade-package yt-dlp
-```
+### Convert and trim
 
-Restart the app afterwards.
+![Trimming a downloaded file to 15 seconds](docs/media/convert.gif)
 
-yt-dlp releases are dated and YouTube changes faster than they come out, so a copy that is
-a few months old is the commonest cause of failures — the symptom looks like a permissions
-problem and is not one. The app warns when its yt-dlp is more than 90 days old, reports the
-age from `GET /api/config`, and rewrites a 403 from a stale copy to say so.
+## Examples
 
-Other symptoms and fixes are in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+| To | Do this |
+|---|---|
+| Save only the audio | Paste the link, choose **Audio**, click **Download** |
+| Get a channel's new videos every morning | **Schedules**: paste `https://www.youtube.com/@channel/videos`, choose **Daily** and a time |
+| Cut out 30 seconds | **Convert**: choose the file, set **Start** `1:00` and **End** `1:30` |
+| Make a video fit a 25 MB limit | **Convert**: choose the file, set **Fit into (MB)** to `25` |
 
-## Settings
+Schedules run while Reelhaul is open, including in the tray.
 
-All optional, all environment variables. Defaults and the full table are in
+## Updating
+
+- **The app:** *Settings → Check for updates* (Windows installer and AppImage). For the `.deb`,
+  install the newer package over the old one.
+- **yt-dlp:** if downloads start failing, use *Settings → Downloader engine → Update*.
+  *Use previous version* undoes it.
+
+## Coming from the old Python app
+
+*Settings → Import from the old app*, then pick its folder (the one with `jobs.db`). History,
+schedules and download records are copied, the old files are not changed, and unfinished
+downloads arrive paused.
+
+The Python version is still in this repository until the first Reelhaul release:
+`uv sync && uv run python main.py`, with its notes in
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) and
 [docs/RUN_AS_A_SERVICE.md](docs/RUN_AS_A_SERVICE.md).
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `YTDLP_UI_HOME` | folder holding `main.py` | Where `jobs.db`, `downloads/` and `archives/` live |
-| `YTDLP_UI_HOST` / `_PORT` | `127.0.0.1` / `8000` | Interface and port |
-| `YTDLP_UI_MAX_CONCURRENT` | `3` | Parallel downloads |
-| `YTDLP_UI_MIN_FREE_GB` | `5` | Refuse to start a download below this much free space |
-| `YTDLP_UI_SUB_LANGS` | *(empty)* | Subtitle languages, e.g. `en` or `en,es` |
-| `YTDLP_UI_ALLOWED_HOSTS` | loopback names | Host names the API answers to |
+## Responsible use
 
-## Tests
+Download only what you have the right to: your own uploads, openly licensed work, or content
+whose owner or site allows it. You are responsible for following each site's terms and your
+local law.
+
+## Build from source
+
+Needs [Rust](https://rustup.rs), Node.js and, on Linux, the
+[Tauri system packages](https://v2.tauri.app/start/prerequisites/). On Windows run the script
+from Git Bash.
 
 ```bash
-uv run pytest        # 74 tests, no network, no downloads
+scripts/fetch-binaries.sh      # downloads the bundled tools and checks their SHA-256
+cd src-tauri
+npx @tauri-apps/cli@2 dev      # run
+cargo test --workspace         # tests, no network
+NO_STRIP=true npx @tauri-apps/cli@2 build   # installers
 ```
 
-The suite and the manual checklist are described in [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
+Releasing is described in [docs/RELEASING.md](docs/RELEASING.md).
 
-## Layout
+## Credits and licences
 
-| Path | What |
-|---|---|
-| `main.py` | FastAPI app: API, download worker, converter, scheduler loop, SQLite |
-| `static/index.html` | The whole UI (Queue, Schedules, Convert), no build step |
-| `tests/` | `test_core.py` unit tests, `test_api.py` endpoint tests, `conftest.py` fixtures |
-| `docs/ARCHITECTURE.md` | How the pieces fit and why they are shaped that way |
-| `docs/TEST_PLAN.md` | What is covered, what is not, and the manual pass |
-| `docs/TROUBLESHOOTING.md` | 403s, missing ffmpeg, dead file pickers, silent schedules |
-| `docs/RUN_AS_A_SERVICE.md` | systemd and Windows Task Scheduler setup |
-| `CONTEXT.md` | Domain glossary — the words this codebase uses |
+Reelhaul is [MIT](LICENSE). The bundled tools have their own licences, listed in
+[licenses/THIRD_PARTY.md](licenses/THIRD_PARTY.md).
 
-## Security
-
-No login, and the API reads, writes and converts arbitrary local paths — it is built for
-one person on their own machine. To stop a web page you visit from driving it via DNS
-rebinding, the API answers only to loopback host names and returns `421` otherwise.
-Binding to a real interface switches that off; see
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security-model).
-
-## License
-
-[MIT](LICENSE)
+The recordings show [Blender open movies](https://studio.blender.org/films/), © Blender
+Foundation / Blender Studio. *Big Buck Bunny* and *Caminandes 3* are marked
+[Creative Commons Attribution](https://creativecommons.org/licenses/by/3.0/) on their YouTube
+pages. The other films appear by title and thumbnail; Blender Studio describes its work as
+shared under an open and free licence.

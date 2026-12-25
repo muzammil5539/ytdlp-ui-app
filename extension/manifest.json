@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Send to Reelhaul",
+  "version": "0.1.0",
+  "description": "Send a page, link or video to the Reelhaul app, which asks before downloading.",
+  "permissions": ["contextMenus", "activeTab"],
+  "background": { "service_worker": "background.js", "scripts": ["background.js"] },
+  "action": { "default_title": "Send this page to Reelhaul" },
+  "icons": { "128": "icon.png" },
+  "browser_specific_settings": {
+    "gecko": { "id": "send-to-reelhaul@muzammil5539.github.io", "data_collection_permissions": { "required": ["none"] } }
+  }
+}

@@ -1,0 +1,69 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # the oldest Ubuntu still offered, so the Linux build runs on it and anything newer
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag, version and updater key
+        shell: bash
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          version=$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+          [ -n "$UPDATER_PUBKEY" ] && [ "$HAS_KEY" = true ] || { echo "Set the updater key first: docs/RELEASING.md"; exit 1; }
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - run: rustup update stable && rustup default stable
+      - shell: bash
+        run: scripts/fetch-binaries.sh
+      - name: Build installers
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # stripping breaks the self-contained yt-dlp executable
+          NO_STRIP: "true"
+        run: |
+          cd src-tauri
+          node ../scripts/updater-config.js "$UPDATER_PUBKEY" "$GITHUB_REPOSITORY" > updater.conf.json
+          npx --yes @tauri-apps/cli@2 build --config updater.conf.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            src-tauri/target/release/bundle/appimage/*.AppImage*
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/nsis/*-setup.exe*
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir out && find files -type f -exec cp {} out/ \;
+          node scripts/latest-json.js out "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" > latest.json && mv latest.json out/
+          (cd out && sha256sum *.AppImage *.deb *.exe > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" out/* --draft --title "Reelhaul $GITHUB_REF_NAME" --generate-notes

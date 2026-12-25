@@ -1,0 +1,22 @@
+[package]
+name = "reelhaul-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+chrono = "0.4"                                   # local-time daily/once schedules
+rusqlite = { version = "0.37", features = ["bundled", "backup"] } # the job store
+serde = { version = "1", features = ["derive"] } # command payloads
+serde_json = "1"                                 # yt-dlp's machine-readable lines
+url = "2"                # reading reelhaul:// links (already in the Tauri tree)
+uuid = { version = "1", features = ["v4"] }      # job and schedule ids
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"                                     # process groups, free disk space
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"                                   # throwaway homes in tests
