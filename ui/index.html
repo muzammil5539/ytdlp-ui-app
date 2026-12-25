@@ -647,7 +647,7 @@ $('#engUpdate').onclick = guard(async () => {
 });
 $('#engBack').onclick = guard(async () => { await api('/engine/rollback', 'POST'); await loadConfig(); toast('Previous version restored'); });
 
-const appState = r => !r.configured ? `Version ${r.current}. This build does not update itself.` : r.version ? `Version ${r.current}. Version ${r.version} is available.` : `Version ${r.current}. You are up to date.`;
+const appState = r => !r.configured ? `Version ${r.current}. This build does not update itself.` : r.manual ? `Version ${r.current}. To update, install the newer .deb from the releases page.` : r.version ? `Version ${r.current}. Version ${r.version} is available.` : `Version ${r.current}. You are up to date.`;
 $('#appCheck').onclick = guard(async () => {
   $('#appInfo').textContent = 'Checking…';
   const r = await api('/app-update');

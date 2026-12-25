@@ -34,7 +34,7 @@ Then in the GitHub repository, under *Settings → Secrets and variables → Act
 ## What updates itself
 
 - **Windows installer and AppImage:** *Settings → Check for updates*.
-- **.deb:** not updated by the app; install the newer .deb over it.
+- **.deb:** not updated by the app; *Check for updates* says to install the newer .deb over it.
 
 The check reads the latest **published** release of a **public** repository. A draft, a
 pre-release or a private repository is invisible to it.

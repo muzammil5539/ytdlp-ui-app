@@ -123,9 +123,16 @@ fn app_update(app: &AppHandle, engine: &Arc<Engine>, install: bool) -> Result<Va
     if !updates_configured(app) {
         return Ok(json!({"current": current, "configured": false}));
     }
+    // the plugin would offer a .deb install the AppImage, which it cannot install
+    if tauri::utils::platform::bundle_type() == Some(tauri::utils::config::BundleType::Deb) {
+        return Ok(json!({"current": current, "configured": true, "manual": true}));
+    }
     tauri::async_runtime::block_on(async {
         let failed = |e: tauri_plugin_updater::Error| format!("Could not update: {e}");
-        let Some(update) = app.updater().map_err(failed)?.check().await.map_err(failed)? else {
+        // Windows runs this just before the installer starts and the app exits
+        let stop = engine.clone();
+        let updater = app.updater_builder().on_before_exit(move || stop.shutdown()).build().map_err(failed)?;
+        let Some(update) = updater.check().await.map_err(failed)? else {
             return Ok(json!({"current": current, "configured": true}));
         };
         if !install {
@@ -140,10 +147,9 @@ fn app_update(app: &AppHandle, engine: &Arc<Engine>, install: bool) -> Result<Va
         if !engine.is_idle() {
             return Err(busy.into());
         }
+        // on failure the running version stays, and the user is told why
+        update.install(package).map_err(|e| format!("Could not install the update: {e}. Quit and reopen Reelhaul, then try again."))?;
         engine.shutdown();
-        if let Err(e) = update.install(package) {
-            eprintln!("update failed: {e}");
-        }
         app.restart()
     })
 }
