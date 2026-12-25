@@ -10,6 +10,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
@@ -19,6 +20,27 @@ fn trace(what: &str) {
     if std::env::var_os("REELHAUL_TRACE").is_some() {
         eprintln!("trace {what} {:.3}", reelhaul_core::engine::now());
     }
+}
+
+/// Links from the browser, held until the window asks: one may have started the app.
+static INCOMING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn receive(app: &AppHandle, links: &[tauri::Url]) {
+    for link in links {
+        match reelhaul_core::link::incoming(link.as_str()) {
+            Some(url) => {
+                let mut waiting = INCOMING.lock().unwrap();
+                if !waiting.contains(&url) && waiting.len() < 20 {
+                    waiting.push(url);
+                }
+            }
+            None => {
+                let _ = app.emit("incoming-refused", ());
+            }
+        }
+    }
+    let _ = app.emit("incoming", ());
+    show(app);
 }
 
 type Queue<'a> = State<'a, Arc<Engine>>;
@@ -60,6 +82,9 @@ fn route(app: &AppHandle, engine: &Arc<Engine>, method: &str, path: &str, body: 
             .open_path(dir.to_string_lossy(), None::<&str>)
             .map_err(|e| format!("Could not open the folder: {e}"))?;
         return Ok(json!({"status": "ok"}));
+    }
+    if path == "/incoming" {
+        return Ok(json!(std::mem::take(&mut *INCOMING.lock().unwrap())));
     }
     if path == "/autostart" {
         let auto = app.autolaunch();
@@ -157,6 +182,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -167,6 +193,17 @@ fn main() {
             let engine = build_engine(app.handle())?;
             app.manage(engine.clone());
             engine.start();
+            // installers register the link type themselves; an AppImage or a dev build has to
+            if cfg!(debug_assertions) || std::env::var_os("APPIMAGE").is_some() {
+                if let Err(e) = app.deep_link().register_all() {
+                    eprintln!("could not register reelhaul:// links: {e}");
+                }
+            }
+            if let Ok(Some(links)) = app.deep_link().get_current() {
+                receive(app.handle(), &links);
+            }
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| receive(&handle, &event.urls()));
             let watching = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));

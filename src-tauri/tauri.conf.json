@@ -12,6 +12,7 @@
       "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
+  "plugins": { "deep-link": { "desktop": { "schemes": ["reelhaul"] } } },
   "bundle": {
     "active": true,
     "icon": ["icons/icon.png"],

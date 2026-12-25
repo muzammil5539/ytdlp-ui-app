@@ -9,6 +9,7 @@ chrono = "0.4"                                   # local-time daily/once schedul
 rusqlite = { version = "0.37", features = ["bundled", "backup"] } # the job store
 serde = { version = "1", features = ["derive"] } # command payloads
 serde_json = "1"                                 # yt-dlp's machine-readable lines
+url = "2"                # reading reelhaul:// links (already in the Tauri tree)
 uuid = { version = "1", features = ["v4"] }      # job and schedule ids
 
 [target.'cfg(unix)'.dependencies]

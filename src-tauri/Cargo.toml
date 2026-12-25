@@ -18,7 +18,8 @@ tauri = { version = "2", features = ["tray-icon"] }  # the shell and tray
 tauri-plugin-dialog = "2"                            # native file and folder pickers
 tauri-plugin-opener = "2"                            # "open folder"
 tauri-plugin-notification = "2"                      # finished / failed
-tauri-plugin-single-instance = "2"                   # one window, one queue
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }  # one window, one queue
+tauri-plugin-deep-link = "2"                         # reelhaul:// from the browser extension
 tauri-plugin-autostart = "2"                         # optional start at login
 tauri-plugin-clipboard-manager = "2"                 # offer copied links, read from Rust only
 serde_json = "1"                                     # command payloads

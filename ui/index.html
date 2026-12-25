@@ -172,7 +172,7 @@ dialog form { display: flex; flex-direction: column; max-height: 84vh; }
   <main>
     <!-- ============ QUEUE ============ -->
     <section id="view-queue">
-      <div class="card" id="offer" hidden role="status"><div class="row"><div class="field grow"><strong>Link copied</strong><span class="mono" id="offerUrl" style="overflow-wrap:anywhere"></span></div><button class="btn primary" type="button" id="offerGo">Download</button><button class="btn" type="button" id="offerNo">Dismiss</button></div></div>
+      <div class="card" id="offer" hidden role="status"><div class="row"><div class="field grow"><strong id="offerTitle">Link copied</strong><span class="mono" id="offerUrl" style="overflow-wrap:anywhere"></span></div><button class="btn primary" type="button" id="offerGo">Download</button><button class="btn" type="button" id="offerNo">Dismiss</button></div></div>
       <h1>Queue</h1>
       <p class="lede">Paste a video or playlist link. Downloads resume after a restart.</p>
 
@@ -674,10 +674,23 @@ $('#foundGo').onclick = guard(async () => {
   toast(`Queued ${picks.length} video${picks.length > 1 ? 's' : ''}`); setView('queue'); refresh();
 });
 
-/* ---------- clipboard ---------- */
-TAURI.event.listen('clipboard-link', e => { $('#offerUrl').textContent = e.payload; $('#offer').hidden = false; setView('queue'); });
-$('#offerNo').onclick = () => $('#offer').hidden = true;
-$('#offerGo').onclick = () => { $('#url').value = $('#offerUrl').textContent; $('#offer').hidden = true; $('#dlForm').requestSubmit(); };
+/* ---------- offered links: copied, or sent from the browser ---------- */
+const offers = []; // one card, one link at a time; nothing is queued without the button
+function showOffer() {
+  $('#offer').hidden = !offers.length;
+  if (offers.length) { $('#offerTitle').textContent = offers[0].title; $('#offerUrl').textContent = offers[0].url; }
+}
+function offer(url, title) {
+  if (!offers.some(o => o.url === url)) offers.push({ url, title });
+  showOffer(); setView('queue');
+}
+const takeIncoming = guard(async () => (await api('/incoming')).forEach(url => offer(url, 'Link from your browser. Download it?')));
+TAURI.event.listen('clipboard-link', e => offer(e.payload, 'Link copied'));
+TAURI.event.listen('incoming', takeIncoming);
+TAURI.event.listen('incoming-refused', () => toast('A link from the browser was refused: it is not a web link.', true));
+$('#offerNo').onclick = () => { offers.shift(); showOffer(); };
+$('#offerGo').onclick = () => { $('#url').value = offers.shift().url; showOffer(); $('#dlForm').requestSubmit(); };
+takeIncoming();
 
 /* ---------- boot ---------- */
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => setView(b.dataset.view));
