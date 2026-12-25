@@ -99,6 +99,12 @@ impl Rig {
     }
 }
 
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+}
+
 #[cfg(unix)]
 fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.rsplit(')').next().unwrap().trim_start().starts_with('Z'))
@@ -175,7 +181,6 @@ fn a_subtitle_failure_does_not_fail_the_video() {
     r.wait_status(&id, "completed");
 }
 
-#[cfg(unix)]
 #[test]
 fn pause_kills_the_whole_tree_and_resume_runs_it_again() {
     let r = rig();
@@ -192,7 +197,6 @@ fn pause_kills_the_whole_tree_and_resume_runs_it_again() {
     assert_eq!(r.job(&id).status, "paused");
 }
 
-#[cfg(unix)]
 #[test]
 fn cancel_and_delete_stop_the_processes() {
     let r = rig();
@@ -209,7 +213,6 @@ fn cancel_and_delete_stop_the_processes() {
     assert!(r.engine.db.job(&id).is_none());
 }
 
-#[cfg(unix)]
 #[test]
 fn closing_leaves_no_process_and_the_job_is_requeued_on_the_next_start() {
     let r = rig();
